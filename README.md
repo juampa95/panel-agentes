@@ -93,6 +93,8 @@ worktree ni rama. Si la sesión está trabajando, te pide confirmación, porque 
 haciendo.
 
 En la terminal: `Ctrl+C` con texto seleccionado copia, `Ctrl+V` pega y `Shift+Enter` hace un salto de línea.
+`Ctrl +`, `Ctrl -` y `Ctrl 0` (o `Ctrl` + ruedita, o los botones **A−** / **A+**) cambian el tamaño de la letra
+de las terminales sin hacer zoom en el navegador. Si después ves renglones encimados, `Ctrl+L` redibuja.
 
 ### Qué resuelve el panel cuando lanzás un agente
 

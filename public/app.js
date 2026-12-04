@@ -10,6 +10,8 @@ const terms = new Map(); // agentId -> { term, fit, ws, el, banner }
 let reposCache = null;
 let firstState = true;
 let apagado = false;
+const FONT_DEFAULT = 14;
+let fontSize = Number(localStorage.getItem('pa.fontSize')) || FONT_DEFAULT;
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -290,7 +292,7 @@ function ensureTerminal(id) {
 
   const term = new Terminal({
     fontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace',
-    fontSize: 14,
+    fontSize,
     cursorBlink: true,
     scrollback: 5000,
     allowProposedApi: true,
@@ -313,6 +315,7 @@ function ensureTerminal(id) {
     // Shift+Enter se frena en todos los eventos (keydown y keypress): si no, el keypress
     // manda además un Enter común y el mensaje se envía en vez de saltar de línea.
     if (e.shiftKey && e.key === 'Enter') { if (e.type === 'keydown') sendInput(id, '\x1b\r'); return false; }
+    if (zoomKey(e)) return false; // lo maneja el listener de la ventana: tamaño de letra, no zoom del navegador
     if (e.type !== 'keydown') return true;
     if (e.ctrlKey && e.key === 'c' && term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); return false; }
     if (e.ctrlKey && e.key === 'v') return false;
@@ -357,6 +360,38 @@ function fitTerm(id, force = false) {
     if (t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ t: 'r', c: cols, r: rows }));
   }, 250);
 }
+// Tamaño de letra de las terminales: Ctrl + / Ctrl - / Ctrl 0, Ctrl + ruedita o los botones A− A+.
+// Reemplaza al zoom del navegador mientras mirás una terminal; queda guardado en este navegador.
+function zoomKey(e) {
+  if (!e.ctrlKey || e.altKey || e.metaKey) return 0;
+  if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') return 1;
+  if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') return -1;
+  if (e.key === '0' || e.code === 'Numpad0') return 'reset';
+  return 0;
+}
+function setFontSize(n) {
+  n = Math.max(9, Math.min(28, n));
+  if (n === fontSize) return;
+  fontSize = n;
+  localStorage.setItem('pa.fontSize', String(n));
+  for (const t of terms.values()) t.term.options.fontSize = n;
+  if (selectedId) fitTerm(selectedId);
+  toast(`Letra ${n}${n === FONT_DEFAULT ? ' (normal)' : ''}`);
+}
+window.addEventListener('keydown', (e) => {
+  const z = zoomKey(e);
+  if (!z || !current()) return; // en el resumen, Ctrl +/- sigue siendo el zoom del navegador
+  e.preventDefault();
+  setFontSize(z === 'reset' ? FONT_DEFAULT : fontSize + z);
+}, true);
+$('#terminals').addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  setFontSize(fontSize + (e.deltaY < 0 ? 1 : -1));
+}, { passive: false, capture: true });
+$('#av-font-down').onclick = () => setFontSize(fontSize - 1);
+$('#av-font-up').onclick = () => setFontSize(fontSize + 1);
+
 // Al volver a esta pestaña o ventana, su tamaño pasa a mandar (el servidor ignora si no cambió).
 const reclaimSize = () => { if (!document.hidden && selectedId) fitTerm(selectedId, true); };
 window.addEventListener('focus', reclaimSize);
