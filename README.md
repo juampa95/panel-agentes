@@ -86,6 +86,12 @@ El panel te pregunta **dónde tenés tus repos**. Navegás tus carpetas desde la
 4. En el **Resumen** ves todas las tarjetas. Tocás una para abrir su terminal; **← Resumen** te devuelve.
 5. Al terminar, menú **⋯ → Cerrar feature** limpia las carpetas de trabajo.
 
+**⇲ Traer sesión** suma al panel una sesión de Claude que abriste en otra terminal. Lista las sesiones
+abiertas en la máquina, con su carpeta, su estado y su primer pedido. La que elegís se cierra allá
+(también la ventana, si querés) y sigue acá con toda su conversación, en la misma carpeta. No crea
+worktree ni rama. Si la sesión está trabajando, te pide confirmación, porque traerla corta lo que estaba
+haciendo.
+
 En la terminal: `Ctrl+C` con texto seleccionado copia, `Ctrl+V` pega y `Shift+Enter` hace un salto de línea.
 
 ### Qué resuelve el panel cuando lanzás un agente

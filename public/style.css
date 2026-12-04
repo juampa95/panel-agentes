@@ -111,7 +111,7 @@ details.more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .av-meta { color: var(--muted); font-size: 12px; }
 .agent-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .agent-actions select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; max-width: 200px; }
-.terminals { flex: 1; position: relative; background: #0b0b10; }
+.terminals { flex: 1; position: relative; background: #0C0C0C; }
 .term-wrap { position: absolute; inset: 0; padding: 8px 4px 4px 10px; }
 .closed-banner { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; display: flex; gap: 12px; align-items: center; box-shadow: 0 8px 30px #000a; }
 
@@ -150,3 +150,10 @@ details.more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .menu div { padding: 7px 10px; border-radius: 6px; cursor: pointer; }
 .menu div:hover { background: #2a2a36; }
 .menu div.danger { color: #ff9c9c; }
+
+/* estado de un agente: una sola línea, sin más datos */
+.a-status { font-size: 12px; margin-top: 2px; color: var(--muted); }
+.a-status.working { color: #d6c2ff; }
+.a-status.waiting { color: #ffb59c; }
+.session-item { align-items: center; }
+.session-item .s-prompt { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }

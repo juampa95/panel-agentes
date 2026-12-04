@@ -9,6 +9,7 @@ const pty = require('node-pty');
 const { WebSocketServer } = require('ws');
 const store = require('./lib/store');
 const repos = require('./lib/repos');
+const sessions = require('./lib/sessions');
 
 const { config, state } = store;
 const PORT = Number(process.env.PANEL_PORT || config.port || 4317);
@@ -173,6 +174,10 @@ function spawnAgent(a, { resume = false, prompt } = {}) {
   // Si el panel se lanzó desde una sesión de Claude Code, no heredar sus marcas de "sesión hija":
   // con ellas el agente no guarda el transcript y después no se puede reanudar.
   for (const k of Object.keys(env)) if (INHERITED_SESSION_ENV.test(k)) delete env[k];
+  // Claude Code pone NO_COLOR=1 en las consolas de sus herramientas: si el panel se arrancó desde
+  // una, los agentes salían sin colores (todo blanco). La terminal del panel soporta color real.
+  delete env.NO_COLOR;
+  env.COLORTERM = 'truecolor';
 
   if (!fs.existsSync(a.cwd)) {
     setStatus(a, 'closed', 'La carpeta ya no existe: ' + a.cwd);
@@ -462,6 +467,54 @@ async function api(req, res, url) {
     };
     state.agents.push(a);
     spawnAgent(a, { prompt: firstPrompt || undefined });
+    changed();
+    return send(res, 200, a);
+  }
+  // Traer sesión: sesiones de Claude abiertas fuera del panel, para reanudarlas adentro.
+  if (p === '/api/sessions' && m === 'GET') {
+    const mine = new Set(state.agents.map((a) => a.sessionId).filter(Boolean));
+    return send(res, 200, sessions.listLive(mine));
+  }
+  if (p === '/api/sessions/adopt' && m === 'POST') {
+    const b = await readBody(req);
+    const f = findFeature(b.featureId);
+    if (!f) throw new Error('Elegí una feature');
+    if (state.agents.some((a) => a.sessionId === b.sessionId)) throw new Error('Esa sesión ya está en el panel');
+    const s = sessions.findLive(String(b.sessionId || ''));
+    if (!s) throw new Error('Esa sesión ya no está abierta. Actualizá la lista.');
+    if (!s.hasTranscript) throw new Error('Esa sesión todavía no guardó ninguna conversación: no hay nada para reanudar.');
+    if (!fs.existsSync(s.cwd)) throw new Error('La carpeta de la sesión ya no existe: ' + s.cwd);
+    await sessions.closeExternal(s.pid, b.closeTerminal !== false);
+    if (!(await sessions.waitGone(s.pid))) throw new Error('No pude cerrar la sesión de afuera. Cerrala a mano y probá de nuevo.');
+    const cwd = path.resolve(s.cwd);
+    const parent = repos.isRepo(cwd) ? repos.worktreeMainOf(cwd) : null;
+    const mainPath = parent || cwd;
+    const repoName = path.basename(mainPath);
+    const a = {
+      id: newId(),
+      featureId: f.id,
+      name: uniqueName(`${f.name} · ${repoName}`),
+      repoName,
+      repoPath: mainPath,
+      mainPath,
+      cwd,
+      branch: repos.headBranch(cwd),
+      worktree: !!parent,
+      baseSha: await repos.headSha(cwd),
+      goal: s.firstPrompt || '',
+      prompts: [],
+      copied: 0,
+      sessionId: s.sessionId,
+      hasConversation: true,
+      adopted: true,
+      status: 'working',
+      detail: 'Trayendo la sesión…',
+      createdAt: now(),
+      statusSince: now(),
+      updatedAt: now(),
+    };
+    state.agents.push(a);
+    spawnAgent(a, { resume: true });
     changed();
     return send(res, 200, a);
   }

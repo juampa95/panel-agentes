@@ -53,6 +53,7 @@ function ago(ts) {
   return `hace ${Math.floor(s / 86400)} d`;
 }
 const STATUS_LABEL = { working: 'trabajando', waiting: 'esperándote', closed: 'cerrada' };
+const STATUS_LINE = { working: 'Trabajando…', waiting: 'Esperándote', closed: 'Cerrada' };
 
 // ---------- eventos en vivo ----------
 function connectEvents() {
@@ -226,17 +227,15 @@ function featureRank(f) {
 }
 
 function agentRow(a) {
-  const detail = a.status === 'working' && a.activity ? `${a.activity} · ${a.detail || ''}` : a.detail || '';
   return el('div', {
     class: `agent${a.id === selectedId ? ' selected' : ''}${unseen.has(a.id) ? ' unseen' : ''}`,
     onclick: () => select(a.id),
-    title: a.cwd,
+    title: [a.goal, a.branch, a.cwd].filter(Boolean).join('\n'),
   },
   el('span', { class: `dot ${a.status}` }),
   el('div', { style: 'min-width:0' },
     el('div', { class: 'a-name' }, a.repoName),
-    el('div', { class: 'a-meta' }, `${a.branch || '?'}${changesLabel(a) ? ' · ' + changesLabel(a) : ''}`),
-    el('div', { class: 'a-detail' }, a.goal || `${STATUS_LABEL[a.status]}${detail ? ' — ' + detail : ''}`),
+    el('div', { class: `a-status ${a.status}` }, STATUS_LINE[a.status]),
   ),
   el('span', { class: 'a-time' }, ago(a.statusSince)),
   );
@@ -263,11 +262,11 @@ function renderAgentView() {
   for (const [id, t] of terms) t.el.classList.toggle('hidden', id !== selectedId);
   if (!a) return;
 
-  const f = S.features.find((x) => x.id === a.featureId);
   $('#av-dot').className = `dot ${a.status}`;
-  $('#av-name').textContent = `${f ? f.name + ' · ' : ''}${a.repoName}${a.goal ? ' — ' + a.goal : ''}`;
-  $('#av-name').title = a.goal || '';
-  $('#av-meta').textContent = `${a.branch || '?'} · ${STATUS_LABEL[a.status]} ${ago(a.statusSince)}${changesLabel(a) ? ' · ' + changesLabel(a) : ''} · ${a.cwd}`;
+  $('#av-name').textContent = a.repoName;
+  $('#av-name').title = [a.goal, a.branch, a.cwd].filter(Boolean).join('\n');
+  $('#av-meta').textContent = STATUS_LINE[a.status];
+  $('#av-meta').className = `av-meta a-status ${a.status}`;
   $('#av-resume').classList.toggle('hidden', a.live);
   $('#av-stop').classList.toggle('hidden', !a.live);
   $('#av-remove').classList.toggle('hidden', a.live);
@@ -290,12 +289,17 @@ function ensureTerminal(id) {
   $('#terminals').append(host);
 
   const term = new Terminal({
-    fontFamily: 'Cascadia Mono, Consolas, "Courier New", monospace',
-    fontSize: 13,
+    fontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace',
+    fontSize: 14,
     cursorBlink: true,
     scrollback: 5000,
     allowProposedApi: true,
-    theme: { background: '#0b0b10', foreground: '#e6e4f0', cursor: '#9b5cff', selectionBackground: '#4b2f8099' },
+    // Paleta "Campbell": la que usa PowerShell en Windows Terminal.
+    theme: {
+      background: '#0C0C0C', foreground: '#CCCCCC', cursor: '#FFFFFF', cursorAccent: '#0C0C0C', selectionBackground: '#FFFFFF40',
+      black: '#0C0C0C', red: '#C50F1F', green: '#13A10E', yellow: '#C19C00', blue: '#0037DA', magenta: '#881798', cyan: '#3A96DD', white: '#CCCCCC',
+      brightBlack: '#767676', brightRed: '#E74856', brightGreen: '#16C60C', brightYellow: '#F9F1A5', brightBlue: '#3B78FF', brightMagenta: '#B4009E', brightCyan: '#61D6D6', brightWhite: '#F2F2F2',
+    },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -379,6 +383,7 @@ $('#av-feature').onchange = guard(async (e) => { await api('PATCH', `/api/agents
 
 $('#filter').oninput = () => renderFeatures();
 $('#btn-feature').onclick = () => openFeatureModal();
+$('#btn-adopt').onclick = () => openAdoptModal();
 $('#btn-off').onclick = guard(async () => {
   const live = S.agents.filter((x) => x.live).length;
   if (!confirm(live ? `Hay ${live} agente(s) abiertos. Si apagás el panel se cierran y quedan para reanudar. ¿Apagar?` : '¿Apagar el panel?')) return;
@@ -462,6 +467,9 @@ function openFeatureModal() {
   const input = el('input', { type: 'text', placeholder: 'ej. checkout-v2, facturación por API…' });
   const create = guard(async () => {
     const f = await api('POST', '/api/features', { name: input.value });
+    // El estado nuevo llega por websocket un instante después: sin esto, el modal de agente
+    // se arma sin la feature recién creada y el lanzamiento falla con "Elegí una feature".
+    if (!S.features.some((x) => x.id === f.id)) S.features = [...S.features, f];
     back.remove();
     toast(`Feature "${f.name}" creada`);
     openNewAgentModal(f.id);
@@ -473,6 +481,71 @@ function openFeatureModal() {
     el('div', { class: 'field' }, el('label', {}, 'Nombre'), input),
     el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), el('button', { class: 'primary', onclick: create }, 'Crear y lanzar agente')),
   ]);
+}
+
+// Traer sesión: una sesión de Claude abierta en otra terminal se cierra allá y se reanuda acá.
+async function openAdoptModal() {
+  let list = [];
+  let picked = null;
+  const NEW = '__new';
+  const featureSel = el('select', {},
+    ...S.features.map((f) => el('option', { value: f.id }, f.name)),
+    el('option', { value: NEW, selected: !S.features.length }, '＋ Nueva feature…'));
+  const newName = el('input', { type: 'text', placeholder: 'Nombre de la feature nueva' });
+  const newBox = el('div', { class: 'hidden', style: 'margin-top:6px' }, newName);
+  const syncNew = () => newBox.classList.toggle('hidden', featureSel.value !== NEW);
+  featureSel.addEventListener('change', syncNew);
+  const closeTerm = el('input', { type: 'checkbox', checked: true });
+  const box = el('div', { class: 'repo-list', style: 'max-height:320px' }, el('div', { class: 'repo-item muted' }, 'Buscando sesiones abiertas…'));
+  const SLABEL = { idle: ['esperando', 'waiting'], busy: ['trabajando', 'working'], shell: ['corriendo un comando', 'working'] };
+
+  function draw() {
+    const items = list.map((x) => {
+      const [label, cls] = SLABEL[x.status] || [x.status || '?', 'closed'];
+      const folder = x.cwd.split(/[\\/]/).filter(Boolean).pop();
+      return el('div', { class: 'repo-item session-item' + (picked === x ? ' sel' : ''), title: x.cwd, onclick: () => { picked = x; draw(); } },
+        el('div', { style: 'min-width:0;flex:1' },
+          el('div', {}, el('b', {}, folder), x.name && x.name !== folder ? el('span', { class: 'muted' }, '  ·  ' + x.name) : null),
+          el('div', { class: 'muted s-prompt' }, x.firstPrompt || (x.hasTranscript ? 'Sin pedidos todavía' : 'Sin conversación guardada todavía'))),
+        el('span', { class: `pill ${cls}` }, label));
+    });
+    box.replaceChildren(...(items.length ? items : [el('div', { class: 'repo-item muted' }, 'No hay sesiones de Claude abiertas fuera del panel.')]));
+  }
+  async function load() {
+    try { list = await api('GET', '/api/sessions'); } catch (e) { return toast(e.message, true); }
+    if (picked) picked = list.find((x) => x.sessionId === picked.sessionId) || null;
+    draw();
+  }
+
+  const go = guard(async () => {
+    if (!picked) throw new Error('Elegí una sesión');
+    if (picked.status && picked.status !== 'idle' && !confirm('Esa sesión está trabajando. Si la traés ahora se corta lo que está haciendo. ¿Traerla igual?')) return;
+    let featureId = featureSel.value;
+    btn.disabled = true; btn.textContent = 'Trayendo…';
+    try {
+      if (featureId === NEW) {
+        const f = await api('POST', '/api/features', { name: newName.value });
+        if (!S.features.some((x) => x.id === f.id)) S.features = [...S.features, f];
+        featureId = f.id;
+      }
+      const a = await api('POST', '/api/sessions/adopt', { sessionId: picked.sessionId, featureId, closeTerminal: closeTerm.checked });
+      back.remove();
+      collapsed.delete(a.featureId);
+      select(a.id);
+      toast('Sesión traída al panel');
+    } finally { btn.disabled = false; btn.textContent = 'Traer'; }
+  });
+  const btn = el('button', { class: 'primary', onclick: go }, 'Traer');
+  const back = modal([
+    el('h2', {}, 'Traer sesión'),
+    el('p', { class: 'sub' }, 'Sesiones de Claude abiertas en otras terminales. La elegida se cierra allá y sigue acá con toda su conversación, en la misma carpeta.'),
+    el('div', { class: 'field' }, el('label', {}, 'Sesión ', el('a', { href: '#', style: 'color:#d6c2ff;font-weight:normal', onclick: (e) => { e.preventDefault(); load(); } }, '↻ actualizar')), box),
+    el('div', { class: 'field' }, el('label', {}, 'Feature'), featureSel, newBox),
+    el('label', { class: 'radio' }, closeTerm, 'Cerrar también la ventana de la terminal'),
+    el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
+  ]);
+  syncNew();
+  load();
 }
 
 async function openNewAgentModal(featureId) {
@@ -604,7 +677,7 @@ async function openRootsModal(required) {
 }
 
 // refresco de los "hace X min"
-setInterval(() => { renderFeatures(); const a = current(); if (a) $('#av-meta').textContent = $('#av-meta').textContent.replace(/(recién|hace \d+ \w+)/, ago(a.statusSince)); }, 30000);
+setInterval(() => renderFeatures(), 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && selectedId) { unseen.delete(selectedId); renderFeatures(); } });
 
 connectEvents();
