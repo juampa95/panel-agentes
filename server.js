@@ -603,7 +603,9 @@ wss.on('connection', (ws, req) => {
       try { msg = JSON.parse(raw.toString()); } catch { return; }
       if (msg.t === 'i' && r.term) r.term.write(msg.d);
       if (msg.t === 'r' && msg.c > 10 && msg.r > 4) {
-        r.cols = Math.min(msg.c, 500); r.rows = Math.min(msg.r, 200);
+        const cols = Math.min(msg.c, 500); const rows = Math.min(msg.r, 200);
+        if (cols === r.cols && rows === r.rows) return; // mismo tamaño: no molestar a claude
+        r.cols = cols; r.rows = rows;
         if (r.term) { try { r.term.resize(r.cols, r.rows); } catch { /* terminal cerrándose */ } }
       }
     });

@@ -339,16 +339,28 @@ function sendInput(id, d) {
   if (t && t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ t: 'i', d }));
 }
 
+// El tamaño de la terminal de claude lo dicta UNA vista: la pestaña que estás mirando, y recién
+// cuando el tamaño se estabiliza. Claude redibuja su caja de entrada según el ancho: si cambia en
+// plena sesión (dos pestañas peleándose el tamaño, o un ancho provisorio al recargar) deja renglones
+// encimados y barras de estado repetidas.
 function fitTerm(id, force = false) {
   const t = terms.get(id);
   if (!t || t.el.classList.contains('hidden')) return;
   try { t.fit.fit(); } catch { return; }
-  const { cols, rows } = t.term;
-  if (force || cols !== t.cols || rows !== t.rows) {
+  if (document.hidden) return;
+  clearTimeout(t.sizeTimer);
+  t.sizeTimer = setTimeout(() => {
+    if (document.hidden || t.el.classList.contains('hidden')) return;
+    const { cols, rows } = t.term;
+    if (!force && cols === t.cols && rows === t.rows) return;
     t.cols = cols; t.rows = rows;
     if (t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ t: 'r', c: cols, r: rows }));
-  }
+  }, 250);
 }
+// Al volver a esta pestaña o ventana, su tamaño pasa a mandar (el servidor ignora si no cambió).
+const reclaimSize = () => { if (!document.hidden && selectedId) fitTerm(selectedId, true); };
+window.addEventListener('focus', reclaimSize);
+document.addEventListener('visibilitychange', reclaimSize);
 
 function disposeTerminal(id) {
   const t = terms.get(id);
