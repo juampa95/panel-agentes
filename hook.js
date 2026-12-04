@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 // Hook de Claude Code: le avisa al panel en qué estado está el agente.
-// Solo actúa en sesiones lanzadas por el panel (PANEL_AGENT_ID). Nunca escribe en stdout
-// (en UserPromptSubmit eso se sumaría al contexto) y siempre sale con 0.
+// Solo actúa en sesiones lanzadas por el panel (PANEL_AGENT_ID) y siempre sale con 0.
+// Lo que imprime en stdout (SessionStart / UserPromptSubmit) Claude lo suma a su contexto:
+// se usa solo para decirle quiénes son sus compañeros de feature.
 const http = require('http');
 
 const agentId = process.env.PANEL_AGENT_ID;
@@ -25,6 +26,7 @@ process.stdin.on('end', () => {
       message: p.message,
       tool_name: p.tool_name,
       transcript_path: p.transcript_path,
+      last_assistant_message: typeof p.last_assistant_message === 'string' ? p.last_assistant_message.slice(0, 2000) : undefined,
     },
   });
   const req = http.request({
@@ -38,7 +40,16 @@ process.stdin.on('end', () => {
       'content-length': Buffer.byteLength(body),
       'x-panel-token': process.env.PANEL_TOKEN || '',
     },
-  }, (res) => { res.resume(); res.on('end', () => process.exit(0)); });
+  }, (res) => {
+    let out = '';
+    res.setEncoding('utf8');
+    res.on('data', (d) => { out += d; });
+    res.on('end', () => {
+      // Lo único que se imprime: la lista de compañeros de feature, que Claude suma a su contexto.
+      try { const r = JSON.parse(out); if (r.context) process.stdout.write(r.context); } catch { /* sin contexto */ }
+      process.exit(0);
+    });
+  });
   req.on('error', () => process.exit(0));
   req.on('timeout', () => { req.destroy(); process.exit(0); });
   req.end(body);
