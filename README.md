@@ -1,85 +1,171 @@
 # Panel de agentes
 
-Panel local para no perderse con muchos agentes de Claude Code en paralelo. Agrupa las sesiones por
-**feature** (aunque estén en repos distintos y con ramas de nombres distintos), muestra en qué estado
-está cada una y deja hablar con cada agente desde el navegador, con su terminal real.
+Un panel local para no perderse cuando tenés muchos agentes de [Claude Code](https://code.claude.com)
+trabajando en paralelo, en uno o en varios repos.
+
+Agrupa los agentes por **feature**, te muestra en qué está cada uno y te deja hablar con todos desde una
+sola pestaña del navegador, con la terminal real de cada agente.
 
 ```
 ▼ checkout-v2          1 esperándote · 2 trabajando · 3 repos
-   repo-A  feat/checkout     🟡 esperándote — Terminó, te toca
-   repo-B  feat/pago-nuevo   🟢 trabajando — Edit · agregá el endpoint…
-   repo-C  jp/checkout       🟢 trabajando
-▼ facturacion-api      inactiva
+   api        checkout-v2     🟡 esperándote — Terminó, te toca
+   web        checkout-v2     🟢 trabajando — Edit · agregá el formulario de pago
+   infra      checkout-v2     🟢 trabajando
+▼ facturacion          inactiva
 ```
 
-## Qué hace
+## Para qué sirve
 
-- **Features**: cada bloque agrupa los agentes que trabajan en lo mismo. Muestra el estado general y se
-  despliega para ver cada agente.
-- **Estados en vivo**: 🟢 *trabajando*, 🟡 *esperándote* (terminó o te pide permiso), ⚪ *cerrada*.
-  Los informan hooks de Claude Code; las features con alguien esperándote suben arriba.
-- **Terminal en el navegador**: tocás un agente y tenés su Claude Code completo (escribir, aprobar
-  permisos, `/comandos`). `Ctrl+C` con texto seleccionado copia, `Ctrl+V` pega, `Shift+Enter` = salto de línea.
-- **Lanzar agentes sin configurar nada**: elegís feature y repo, nada más. El panel le arma a cada agente una
-  carpeta aislada (git worktree) con una rama que se llama igual que la feature en todos los repos, partiendo de
-  tu HEAD local, y le copia los archivos ignorados por git (`.env`, credenciales). Si la feature ya tiene carpeta
-  en ese repo y no hay un agente vivo ahí, continúa en la misma. Si el repo tiene cambios sin commitear, avisa y
-  ofrece trabajar en la carpeta principal.
-- **Resumen**: una tarjeta por agente con su objetivo, el último pedido, la última respuesta y cuánto cambió
-  (archivos sin commitear y commits). Es la vista inicial; el nombre de cada feature abre su resumen.
-- **Reanudar**: si cerrás un agente o reiniciás el panel, *Reanudar* lo retoma con todo su historial
-  (`claude --resume`).
-- **Avisos**: notificación del navegador cuando un agente pasa a esperarte.
-- **Carpetas de repos configurables**: la primera vez te pide dónde están tus repos (podés elegir varias
-  carpetas). Sirve para usarlo en otra máquina.
+Si trabajás con varias sesiones de Claude Code a la vez, el problema deja de ser el código y pasa a ser
+acordarse de qué hace cada terminal. Este panel resuelve eso:
 
-## Uso
+- **Una feature agrupa agentes de distintos repos.** La rama se llama igual que la feature en todos, así
+  que deja de pasar que cada repo le ponga un nombre distinto a lo mismo.
+- **Resumen de un vistazo.** Una tarjeta por agente con su objetivo, lo último que le pediste, lo último
+  que respondió y cuánto cambió (archivos sin commitear y commits).
+- **Estados en vivo.** 🟢 *trabajando*, 🟡 *esperándote* (terminó o te pide permiso), ⚪ *cerrada*. Las
+  features con alguien esperándote suben arriba y, si querés, te avisa con una notificación del navegador.
+- **La terminal de cada agente, en el navegador.** Es Claude Code completo: escribís, aprobás permisos,
+  usás `/comandos`.
+- **Lanzar agentes sin configurar nada.** Elegís feature y repo. El panel le arma a cada agente una
+  carpeta aislada (un git worktree) para que no se pisen entre ellos.
+- **Los agentes de una feature se conocen.** Cada uno sabe quiénes son sus compañeros, en qué repo están
+  y cuál es su objetivo, y coordina solo con ellos.
+- **Reanudar.** Cerrás todo, volvés al otro día y cada agente sigue con su conversación.
 
-Requiere Node 20+, git y Claude Code instalados.
+## Requisitos
+
+- [Node.js](https://nodejs.org) 20 o superior
+- [git](https://git-scm.com)
+- [Claude Code](https://code.claude.com/docs) instalado y con sesión iniciada (probá que `claude` abra en una terminal)
+
+Está desarrollado y probado en **Windows 11**. En macOS y Linux debería funcionar (el código contempla
+ambos), pero no está probado.
+
+## Instalación
+
+```powershell
+git clone https://github.com/juampa95/panel-agentes.git
+```
+
+```powershell
+cd panel-agentes
+```
 
 ```powershell
 npm install
 ```
 
+## Cómo se usa
+
+### Abrirlo
+
 ```powershell
 npm start
 ```
 
-Abre el navegador solo con un link que trae un token (`http://127.0.0.1:4317/?t=...`). El token queda en
-una cookie y no hace falta volver a usarlo en ese navegador. Si cerrás la pestaña, entrá directo a
-`http://127.0.0.1:4317`.
+Se abre el navegador solo, con un link que trae un token (`http://127.0.0.1:4317/?t=...`). El token queda
+guardado en ese navegador; después alcanza con entrar a `http://127.0.0.1:4317`.
 
-Para arrancarlo sin abrir el navegador: `npm run start:bg`.
+**En Windows, sin ventana de terminal:** hacé doble clic en `abrir-panel.vbs`. Levanta el panel en segundo
+plano y abre el navegador; si ya estaba corriendo, solo abre la pestaña. Para tenerlo a mano, creá un
+acceso directo a ese archivo en el escritorio. Se apaga con el botón **⏻ Apagar** del panel.
+
+### Primera vez
+
+El panel te pregunta **dónde tenés tus repos**. Navegás tus carpetas desde la página y elegís una o más
+(por ejemplo `Documents\GitHub`). Queda guardado en esa máquina y lo cambiás cuando quieras con
+**📁 Carpetas**.
+
+### El día a día
+
+1. **+ Feature** y le ponés un nombre, por ejemplo `checkout-v2`.
+2. **+ agente** en esa feature: elegís el repo y, si querés, escribís qué tiene que hacer. Eso queda como
+   objetivo del agente.
+3. Repetís el paso 2 por cada repo que toque la feature.
+4. En el **Resumen** ves todas las tarjetas. Tocás una para abrir su terminal; **← Resumen** te devuelve.
+5. Al terminar, menú **⋯ → Cerrar feature** limpia las carpetas de trabajo.
+
+En la terminal: `Ctrl+C` con texto seleccionado copia, `Ctrl+V` pega y `Shift+Enter` hace un salto de línea.
+
+### Qué resuelve el panel cuando lanzás un agente
+
+- Crea una **carpeta aparte** (git worktree) en `<carpeta de repos>/.worktrees/<repo>/<feature>`.
+- Crea la **rama** con el nombre de la feature, partiendo de la rama en la que estás parado, con tus
+  commits locales.
+- **Copia los archivos que git ignora** (`.env`, credenciales, configuración local). No copia dependencias
+  ni cachés (`node_modules`, `.venv`, `dist`…).
+- Si la feature **ya tiene carpeta** en ese repo y no hay un agente abierto ahí, continúa en la misma. Si
+  hay uno abierto, crea otra (`checkout-v2-2`).
+- Si el repo tiene **cambios sin commitear**, te avisa: la carpeta nueva arranca del último commit y no los
+  vería. Con un clic podés elegir trabajar en la carpeta principal.
+- Si elegís una carpeta que **ya es un worktree**, el agente trabaja ahí mismo.
+
+### Cerrar una feature
+
+**Cerrar feature** te muestra, carpeta por carpeta, qué va a pasar antes de hacerlo:
+
+- Borra la carpeta de trabajo **solo si no tiene nada pendiente**: ni archivos sin commitear ni commits
+  propios sin subir.
+- Si tiene algo pendiente, la conserva y la feature sigue abierta con esos agentes.
+- No toca la carpeta principal del repo ni worktrees que no haya creado el panel.
+- La rama se borra únicamente si no aporta ningún commit.
+
+**Solo quitar del panel** saca la feature de la lista sin tocar nada en disco.
+
+> Los archivos **ignorados por git** que un agente haya generado dentro de su carpeta (salidas de datos,
+> un `.venv` propio) se borran junto con la carpeta. Lo que protege a una carpeta son los cambios que git ve.
 
 ## Cómo funciona
 
-- `server.js`: servidor HTTP + WebSocket. Lanza cada agente con `node-pty` y transmite su terminal al
-  navegador (xterm.js). Escucha solo en `127.0.0.1`, exige el token y valida Host/Origin: una terminal en
-  el navegador da acceso a tu shell, así que no tiene que quedar expuesta.
-- `hook.js`: hook de Claude Code que le avisa el estado al panel. **No toca `~/.claude/settings.json`**:
-  se le pasa a cada agente con `--settings` y solo actúa en las sesiones lanzadas por el panel.
-- Los datos (features, agentes, carpetas, token) viven en `~/.panel-agentes/` (o en `PANEL_AGENTES_HOME`).
-- Los worktrees se crean en `<carpeta de repos>/.worktrees/<repo>/<rama>`. No se copian dependencias
-  (`node_modules`, `.venv`) ni cachés. Quitar un agente del panel **no** borra su rama ni su worktree.
+- `server.js`: servidor HTTP y WebSocket. Lanza cada agente con [`node-pty`](https://github.com/microsoft/node-pty)
+  y transmite su terminal al navegador con [xterm.js](https://xtermjs.org).
+- `hook.js`: un hook de Claude Code que le avisa al panel el estado de cada sesión y le entrega al agente
+  la lista de sus compañeros de feature. **No modifica tu configuración de Claude Code**: se le pasa a
+  cada agente con `--settings` y solo actúa en las sesiones que lanzó el panel.
+- `lib/repos.js`: repos, ramas, worktrees y limpieza. `lib/store.js`: configuración y estado.
+- `public/`: la página (HTML, CSS y JavaScript sin framework).
 
-### Variables opcionales
+Los datos del panel (features, agentes, carpetas elegidas, token y `panel.log`) viven en `~/.panel-agentes/`,
+fuera del repo.
+
+La comunicación entre agentes usa la mensajería entre sesiones locales que trae Claude Code. El panel solo
+aporta los nombres únicos de sesión y la lista de quién es compañero de quién.
+
+### Configuración opcional
 
 | Variable | Para qué |
 |---|---|
-| `PANEL_PORT` | Puerto (default 4317, o `port` en `~/.panel-agentes/config.json`) |
-| `PANEL_AGENTES_HOME` | Carpeta de datos (default `~/.panel-agentes`) |
+| `PANEL_PORT` | Puerto. Por defecto 4317, o `port` en `~/.panel-agentes/config.json` |
+| `PANEL_AGENTES_HOME` | Carpeta de datos. Por defecto `~/.panel-agentes` |
+| `PANEL_NO_OPEN` | Con cualquier valor, no abre el navegador al arrancar (igual que `npm run start:bg`) |
 
-Si `claude` no se encuentra solo, poné la ruta en `claudePath` dentro de `~/.panel-agentes/config.json`.
+Si `claude` no se encuentra solo, poné la ruta al ejecutable en `claudePath`, dentro de
+`~/.panel-agentes/config.json`.
+
+## Seguridad
+
+Una terminal en el navegador equivale a acceso a tu máquina, así que:
+
+- El servidor **solo escucha en `127.0.0.1`**. No es accesible desde la red.
+- Todo pedido necesita el **token**, que se genera al primer arranque y se guarda en
+  `~/.panel-agentes/config.json` con permisos solo para tu usuario.
+- Se validan los encabezados `Host` y `Origin`, para que otra página abierta en tu navegador no pueda
+  hablarle al panel.
+
+No lo expongas con un túnel ni cambies la dirección de escucha: no está pensado para usarse en red.
 
 ## Limitaciones conocidas
 
 - Solo se puede interactuar con los agentes que lanzó el panel. Una sesión abierta en otra terminal no se
-  puede "tomar" en vivo: cerrala ahí y reanudala desde el panel.
-- Si se cierra el panel, se cierran los agentes que corren adentro (quedan para *Reanudar*).
-- Si nunca usaste Claude Code en un repo, la primera vez pregunta si confiás en la carpeta: contestalo en la
-  terminal del panel. Los worktrees de un repo ya confiado no vuelven a preguntar.
+  puede tomar en vivo: cerrala ahí y, dentro de un agente del panel, usá `/resume` para traerla.
+- Si se apaga el panel, se cierran los agentes que corren adentro. Quedan para **Reanudar**.
+- Las carpetas nuevas no traen dependencias instaladas. A cada agente se le indica que reuse el entorno
+  del repo principal antes de instalar uno.
+- Si nunca usaste Claude Code en un repo, la primera vez pregunta si confiás en la carpeta: se contesta
+  en la terminal del panel. Las carpetas de trabajo de un repo ya confiado no vuelven a preguntar.
 
 ## Dependencias
 
-Versiones exactas, a propósito: `node-pty 1.1.0`, `ws 8.23.1`, `@xterm/xterm 6.0.0`, `@xterm/addon-fit 0.11.0`.
-Subir una versión es un cambio propio: actualizarla, probar y recién ahí commitear.
+Van con versión exacta, a propósito: `node-pty 1.1.0`, `ws 8.23.1`, `@xterm/xterm 6.0.0` y
+`@xterm/addon-fit 0.11.0`. Subir una versión es un cambio propio: actualizarla, probar y recién ahí commitear.
