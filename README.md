@@ -169,3 +169,7 @@ No lo expongas con un túnel ni cambies la dirección de escucha: no está pensa
 
 Van con versión exacta, a propósito: `node-pty 1.1.0`, `ws 8.23.1`, `@xterm/xterm 6.0.0` y
 `@xterm/addon-fit 0.11.0`. Subir una versión es un cambio propio: actualizarla, probar y recién ahí commitear.
+
+## Licencia
+
+[MIT](LICENSE).
