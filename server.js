@@ -71,11 +71,58 @@ function pushOutput(id, data) {
   for (const ws of r.clients) if (ws.readyState === 1) ws.send(data);
 }
 
+// Contexto que recibe cada agente para que no haya que explicarle dónde está parado.
+function contextFor(a) {
+  const f = findFeature(a.featureId);
+  const lines = [`Estás trabajando en la feature "${f ? f.name : a.name}", en el repo ${a.repoName}, rama ${a.branch || 'actual'}.`];
+  if (a.worktree && a.mainPath && repos.norm(a.mainPath) !== repos.norm(a.cwd)) {
+    lines.push(
+      `Esta carpeta es un git worktree aislado del repo principal (${a.mainPath}): otros agentes trabajan en paralelo en otras carpetas, así que hacé todos tus cambios acá y no toques la carpeta principal.`,
+      'Los archivos ignorados por git (.env, credenciales) ya fueron copiados. Las dependencias no: si necesitás un entorno (.venv, node_modules), probá reusar el del repo principal antes de instalar uno nuevo.',
+    );
+  }
+  return lines.join(' ');
+}
+
+// Última respuesta de texto del agente, leída del final del transcript de la sesión.
+function lastReply(transcriptPath) {
+  try {
+    const st = fs.statSync(transcriptPath);
+    const len = Math.min(st.size, 256 * 1024);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(transcriptPath, 'r');
+    fs.readSync(fd, buf, 0, len, st.size - len);
+    fs.closeSync(fd);
+    const lines = buf.toString('utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"assistant"')) continue;
+      let row;
+      try { row = JSON.parse(lines[i]); } catch { continue; }
+      if (row.type !== 'assistant' || !row.message || !Array.isArray(row.message.content)) continue;
+      const text = row.message.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+      if (text) return text.slice(0, 600);
+    }
+  } catch { /* sin transcript */ }
+  return null;
+}
+
+const statAt = new Map();
+function refreshStat(a, force) {
+  if (!force && now() - (statAt.get(a.id) || 0) < 15000) return;
+  statAt.set(a.id, now());
+  repos.gitStat(a.cwd, a.baseSha).then((s) => {
+    if (s.branch) a.branch = s.branch;
+    a.changed = s.changed;
+    a.commits = s.commits;
+    changed();
+  }).catch(() => {});
+}
+
 // ---------- terminales ----------
 function spawnAgent(a, { resume = false, prompt } = {}) {
   const r = rt(a.id);
   if (r.term) return;
-  const args = ['--settings', HOOK_SETTINGS, '-n', a.name];
+  const args = ['--settings', HOOK_SETTINGS, '-n', a.name, '--append-system-prompt', contextFor(a)];
   if (resume && a.hasConversation && a.sessionId) {
     args.push('--resume', a.sessionId);
   } else {
@@ -155,7 +202,11 @@ function onHook(agentId, event, p = {}) {
       break;
     case 'UserPromptSubmit':
       a.hasConversation = true;
-      if (p.prompt) a.lastPrompt = p.prompt.replace(/\s+/g, ' ').slice(0, 200);
+      if (p.prompt) {
+        a.lastPrompt = p.prompt.replace(/\s+/g, ' ').slice(0, 200);
+        if (!a.goal) a.goal = a.lastPrompt;
+        a.prompts = [...(a.prompts || []), { at: now(), text: a.lastPrompt }].slice(-15);
+      }
       a.activity = null;
       setStatus(a, 'working', a.lastPrompt || 'Trabajando');
       break;
@@ -163,14 +214,19 @@ function onHook(agentId, event, p = {}) {
       a.activity = p.tool_name || null;
       if (a.status !== 'working') setStatus(a, 'working', a.lastPrompt || 'Trabajando');
       else a.updatedAt = now();
+      refreshStat(a, false);
       break;
     case 'Notification':
       setStatus(a, 'waiting', p.message || 'Te necesita');
       break;
-    case 'Stop':
+    case 'Stop': {
       a.activity = null;
+      const reply = p.transcript_path && lastReply(p.transcript_path);
+      if (reply) a.lastReply = reply;
       setStatus(a, 'waiting', 'Terminó, te toca');
+      refreshStat(a, true);
       break;
+    }
     case 'SessionEnd':
       a.activity = null;
       setStatus(a, 'closed', 'Sesión cerrada');
@@ -246,7 +302,11 @@ async function api(req, res, url) {
   }
   if (p === '/api/fs' && m === 'GET') return send(res, 200, repos.listDir(url.searchParams.get('path') || ''));
   if (p === '/api/repos' && m === 'GET') return send(res, 200, repos.scan(config.roots));
-  if (p === '/api/branches' && m === 'GET') return send(res, 200, await repos.branches(url.searchParams.get('repo')));
+  if (p === '/api/repo-info' && m === 'GET') {
+    const repo = path.resolve(url.searchParams.get('repo') || '');
+    const f = findFeature(url.searchParams.get('feature'));
+    return send(res, 200, { ...(await repos.repoInfo(repo)), featureBranch: f ? repos.slug(f.name) : null });
+  }
 
   // features
   if (p === '/api/features' && m === 'POST') {
@@ -287,17 +347,24 @@ async function api(req, res, url) {
     if (!f) throw new Error('Elegí una feature');
     if (!b.repoPath) throw new Error('Elegí un repo');
     const repoPath = path.resolve(b.repoPath);
-    const prep = await repos.prepare(repoPath, { mode: b.branchMode || 'current', branch: (b.branch || '').trim(), worktree: !!b.worktree });
-    const repoName = path.basename(repoPath);
+    const busy = new Set(state.agents.filter((x) => (runtimes.get(x.id) || {}).term).map((x) => repos.norm(x.cwd)));
+    const prep = await repos.autoPlace(repoPath, f.name, busy, !!b.useMain);
+    const repoName = path.basename(prep.mainPath);
+    const firstPrompt = String(b.prompt || '').trim();
     const a = {
       id: newId(),
       featureId: f.id,
       name: String(b.name || '').trim() || `${f.name} · ${repoName}`,
       repoName,
-      repoPath,
+      repoPath: prep.mainPath,
+      mainPath: prep.mainPath,
       cwd: prep.cwd,
       branch: prep.branch,
       worktree: prep.worktree,
+      baseSha: await repos.headSha(prep.cwd),
+      goal: firstPrompt.replace(/\s+/g, ' ').slice(0, 200),
+      prompts: [],
+      copied: prep.copy ? prep.copy.copied : 0,
       sessionId: null,
       hasConversation: false,
       status: 'working',
@@ -307,7 +374,7 @@ async function api(req, res, url) {
       updatedAt: now(),
     };
     state.agents.push(a);
-    spawnAgent(a, { prompt: String(b.prompt || '').trim() || undefined });
+    spawnAgent(a, { prompt: firstPrompt || undefined });
     changed();
     return send(res, 200, a);
   }
@@ -323,6 +390,7 @@ async function api(req, res, url) {
       const b = await readBody(req);
       if (b.featureId && findFeature(b.featureId)) a.featureId = b.featureId;
       if (b.name) a.name = String(b.name).trim();
+      if (typeof b.goal === 'string') a.goal = b.goal.trim().slice(0, 300);
       changed();
       return send(res, 200, a);
     }

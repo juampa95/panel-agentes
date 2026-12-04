@@ -24,6 +24,7 @@ process.stdin.on('end', () => {
       prompt: typeof p.prompt === 'string' ? p.prompt.slice(0, 300) : undefined,
       message: p.message,
       tool_name: p.tool_name,
+      transcript_path: p.transcript_path,
     },
   });
   const req = http.request({

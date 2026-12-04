@@ -20,8 +20,13 @@ está cada una y deja hablar con cada agente desde el navegador, con su terminal
   Los informan hooks de Claude Code; las features con alguien esperándote suben arriba.
 - **Terminal en el navegador**: tocás un agente y tenés su Claude Code completo (escribir, aprobar
   permisos, `/comandos`). `Ctrl+C` con texto seleccionado copia, `Ctrl+V` pega, `Shift+Enter` = salto de línea.
-- **Lanzar agentes desde el panel**: elegís feature, repo y rama (la actual, otra existente o una nueva) y
-  opcionalmente un **worktree** aparte, para que dos agentes del mismo repo no se pisen.
+- **Lanzar agentes sin configurar nada**: elegís feature y repo, nada más. El panel le arma a cada agente una
+  carpeta aislada (git worktree) con una rama que se llama igual que la feature en todos los repos, partiendo de
+  tu HEAD local, y le copia los archivos ignorados por git (`.env`, credenciales). Si la feature ya tiene carpeta
+  en ese repo y no hay un agente vivo ahí, continúa en la misma. Si el repo tiene cambios sin commitear, avisa y
+  ofrece trabajar en la carpeta principal.
+- **Resumen**: una tarjeta por agente con su objetivo, el último pedido, la última respuesta y cuánto cambió
+  (archivos sin commitear y commits). Es la vista inicial; el nombre de cada feature abre su resumen.
 - **Reanudar**: si cerrás un agente o reiniciás el panel, *Reanudar* lo retoma con todo su historial
   (`claude --resume`).
 - **Avisos**: notificación del navegador cuando un agente pasa a esperarte.
@@ -54,8 +59,8 @@ Para arrancarlo sin abrir el navegador: `npm run start:bg`.
 - `hook.js`: hook de Claude Code que le avisa el estado al panel. **No toca `~/.claude/settings.json`**:
   se le pasa a cada agente con `--settings` y solo actúa en las sesiones lanzadas por el panel.
 - Los datos (features, agentes, carpetas, token) viven en `~/.panel-agentes/` (o en `PANEL_AGENTES_HOME`).
-- Los worktrees se crean al lado del repo: `<carpeta>/.worktrees/<repo>__<rama>`. Quitar un agente del
-  panel **no** borra su rama ni su worktree.
+- Los worktrees se crean en `<carpeta de repos>/.worktrees/<repo>/<rama>`. No se copian dependencias
+  (`node_modules`, `.venv`) ni cachés. Quitar un agente del panel **no** borra su rama ni su worktree.
 
 ### Variables opcionales
 
@@ -71,8 +76,8 @@ Si `claude` no se encuentra solo, poné la ruta en `claudePath` dentro de `~/.pa
 - Solo se puede interactuar con los agentes que lanzó el panel. Una sesión abierta en otra terminal no se
   puede "tomar" en vivo: cerrala ahí y reanudala desde el panel.
 - Si se cierra el panel, se cierran los agentes que corren adentro (quedan para *Reanudar*).
-- La primera vez que Claude abre una carpeta nueva (por ejemplo, un worktree) pregunta si confiás en ella:
-  contestalo en la terminal del panel.
+- Si nunca usaste Claude Code en un repo, la primera vez pregunta si confiás en la carpeta: contestalo en la
+  terminal del panel. Los worktrees de un repo ya confiado no vuelven a preguntar.
 
 ## Dependencias
 

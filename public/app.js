@@ -83,9 +83,75 @@ function onWaiting(a) {
 }
 
 // ---------- render ----------
+let overviewFeature = null; // null = todas las features
+
+function showOverview(featureId = null) {
+  overviewFeature = featureId;
+  select(null);
+}
+
+const changesLabel = (a) => {
+  const parts = [];
+  if (a.changed) parts.push(`${a.changed} archivo${a.changed > 1 ? 's' : ''} sin commitear`);
+  if (a.commits) parts.push(`${a.commits} commit${a.commits > 1 ? 's' : ''}`);
+  return parts.join(' · ');
+};
+
+// Resumen: de un vistazo, qué le pediste a cada agente, en qué quedó y cuánto cambió.
+function renderOverview() {
+  const box = $('#overview');
+  if (selectedId && S.agents.some((a) => a.id === selectedId)) return;
+  const feats = [...S.features].filter((f) => !overviewFeature || f.id === overviewFeature)
+    .sort((a, b) => featureRank(a) - featureRank(b) || b.createdAt - a.createdAt);
+  const nodes = [];
+  if (!S.features.length) {
+    nodes.push(
+      el('h1', {}, '¿En qué están tus agentes?'),
+      el('p', { class: 'lead' }, 'Cada feature agrupa los agentes que trabajan en lo mismo, aunque estén en repos distintos. Creá la primera con “+ Feature”, elegí un repo y listo: el panel le arma a cada agente su carpeta y su rama.'),
+    );
+  } else {
+    nodes.push(
+      el('h1', {}, overviewFeature && feats[0] ? feats[0].name : 'Resumen'),
+      el('p', { class: 'lead' }, overviewFeature
+        ? el('span', {}, 'Agentes de esta feature. ', el('a', { href: '#', style: 'color:#d6c2ff', onclick: (e) => { e.preventDefault(); showOverview(null); } }, 'Ver todas las features'))
+        : 'Qué le pediste a cada agente, en qué quedó y cuánto cambió. Tocá una tarjeta para abrir su terminal.'),
+    );
+  }
+  for (const f of feats) {
+    const agents = featureAgents(f.id);
+    const cards = agents.map((a) => el('div', { class: `card ${a.status}`, onclick: () => select(a.id) },
+      el('div', { class: 'card-top' },
+        el('span', { class: `dot ${a.status}` }),
+        el('div', { style: 'min-width:0;flex:1' },
+          el('div', { class: 'a-name' }, a.repoName),
+          el('div', { class: 'card-meta' }, `${a.branch || '?'}${a.worktree ? ' · carpeta aparte' : ' · carpeta principal'}`)),
+        el('span', { class: `pill ${a.status}` }, STATUS_LABEL[a.status]),
+      ),
+      el('div', { class: 'card-block' }, el('span', { class: 'k' }, 'Objetivo'),
+        el('span', { class: 'v goal' + (a.goal ? '' : ' empty-v') }, a.goal || 'Sin objetivo todavía')),
+      a.lastPrompt && a.lastPrompt !== a.goal ? el('div', { class: 'card-block' }, el('span', { class: 'k' }, 'Último pedido'), el('span', { class: 'v' }, a.lastPrompt)) : null,
+      a.lastReply ? el('div', { class: 'card-block' }, el('span', { class: 'k' }, 'Última respuesta'), el('span', { class: 'v' }, a.lastReply)) : null,
+      el('div', { class: 'card-foot' },
+        changesLabel(a) ? el('span', { class: 'pill closed' }, changesLabel(a)) : null,
+        el('span', { class: 'pill closed' }, ago(a.statusSince)),
+        a.status === 'working' && a.activity ? el('span', { class: 'pill working' }, a.activity) : null,
+      ),
+    ));
+    cards.push(el('div', { class: 'card add', onclick: () => openNewAgentModal(f.id) }, '+ agente en otro repo'));
+    nodes.push(el('div', { class: 'ov-feature' },
+      overviewFeature ? null : el('div', { class: 'ov-head' },
+        el('span', { class: 'f-color', style: `background:${f.color}` }),
+        el('h2', {}, f.name),
+        el('span', { class: 'muted' }, `${agents.length} agente${agents.length === 1 ? '' : 's'}`)),
+      el('div', { class: 'cards' }, cards)));
+  }
+  box.replaceChildren(...nodes);
+}
+
 function render() {
   renderSummary();
   renderFeatures();
+  renderOverview();
   renderAgentView();
   const waiting = S.agents.filter((a) => a.status === 'waiting').length;
   document.title = (waiting ? `(${waiting}) ` : '') + 'Panel de agentes';
@@ -129,7 +195,7 @@ function renderFeatures() {
     const head = el('div', { class: 'f-head', onclick: () => toggle(f.id) },
       el('span', { class: 'f-chev' }, isOpen ? '▾' : '▸'),
       el('span', { class: 'f-color', style: `background:${f.color}` }),
-      el('span', { class: 'f-name', title: f.name }, f.name),
+      el('span', { class: 'f-name', title: 'Ver el resumen de esta feature', onclick: (e) => { e.stopPropagation(); showOverview(f.id); } }, f.name),
       el('button', { class: 'ghost small', title: 'Nuevo agente en esta feature', onclick: (e) => { e.stopPropagation(); openNewAgentModal(f.id); } }, '+ agente'),
       el('button', { class: 'ghost small', title: 'Opciones', onclick: (e) => { e.stopPropagation(); featureMenu(e, f); } }, '⋯'),
     );
@@ -167,9 +233,9 @@ function agentRow(a) {
   },
   el('span', { class: `dot ${a.status}` }),
   el('div', { style: 'min-width:0' },
-    el('div', { class: 'a-name' }, a.name),
-    el('div', { class: 'a-meta' }, `${a.repoName} · ${a.branch || '?'}${a.worktree ? ' · worktree' : ''}`),
-    el('div', { class: 'a-detail' }, `${STATUS_LABEL[a.status]}${detail ? ' — ' + detail : ''}`),
+    el('div', { class: 'a-name' }, a.repoName),
+    el('div', { class: 'a-meta' }, `${a.branch || '?'}${changesLabel(a) ? ' · ' + changesLabel(a) : ''}`),
+    el('div', { class: 'a-detail' }, a.goal || `${STATUS_LABEL[a.status]}${detail ? ' — ' + detail : ''}`),
   ),
   el('span', { class: 'a-time' }, ago(a.statusSince)),
   );
@@ -191,15 +257,16 @@ function select(id) {
 
 function renderAgentView() {
   const a = S.agents.find((x) => x.id === selectedId);
-  $('#empty').classList.toggle('hidden', !!a);
+  $('#overview').classList.toggle('hidden', !!a);
   $('#agent-view').classList.toggle('hidden', !a);
   for (const [id, t] of terms) t.el.classList.toggle('hidden', id !== selectedId);
   if (!a) return;
 
   const f = S.features.find((x) => x.id === a.featureId);
   $('#av-dot').className = `dot ${a.status}`;
-  $('#av-name').textContent = a.name;
-  $('#av-meta').textContent = `${f ? f.name + ' · ' : ''}${a.repoName} · ${a.branch || '?'} · ${STATUS_LABEL[a.status]} ${ago(a.statusSince)} · ${a.cwd}`;
+  $('#av-name').textContent = `${f ? f.name + ' · ' : ''}${a.repoName}${a.goal ? ' — ' + a.goal : ''}`;
+  $('#av-name').title = a.goal || '';
+  $('#av-meta').textContent = `${a.branch || '?'} · ${STATUS_LABEL[a.status]} ${ago(a.statusSince)}${changesLabel(a) ? ' · ' + changesLabel(a) : ''} · ${a.cwd}`;
   $('#av-resume').classList.toggle('hidden', a.live);
   $('#av-stop').classList.toggle('hidden', !a.live);
   $('#av-remove').classList.toggle('hidden', a.live);
@@ -302,9 +369,11 @@ $('#av-remove').onclick = guard(async () => {
 });
 $('#av-rename').onclick = guard(async () => {
   const a = current();
-  const name = prompt('Nombre del agente', a.name);
-  if (name && name.trim()) await api('PATCH', `/api/agents/${a.id}`, { name });
+  const goal = prompt('¿Cuál es el objetivo de este agente? (es lo que ves en el resumen)', a.goal || '');
+  if (goal !== null) await api('PATCH', `/api/agents/${a.id}`, { goal });
 });
+$('#av-back').onclick = () => { const a = current(); showOverview(a ? a.featureId : null); };
+$('#brand').onclick = () => showOverview(null);
 $('#av-feature').onchange = guard(async (e) => { await api('PATCH', `/api/agents/${selectedId}`, { featureId: e.target.value }); toast('Agente movido'); });
 
 $('#filter').oninput = () => renderFeatures();
@@ -368,83 +437,74 @@ async function openNewAgentModal(featureId) {
   try { repos = reposCache = await api('GET', '/api/repos'); } catch (e) { return toast(e.message, true); }
 
   let repo = null;
-  let branchInfo = { current: '', branches: [] };
-
+  const usedHere = new Set(S.agents.filter((a) => a.featureId === featureId).map((a) => a.repoPath.toLowerCase()));
   const featureSel = el('select', {}, ...S.features.map((f) => el('option', { value: f.id, selected: f.id === featureId }, f.name)));
   const search = el('input', { type: 'text', placeholder: `Buscar entre ${repos.length} repos…` });
   const list = el('div', { class: 'repo-list' });
-  const branchBox = el('div', {});
-  const wtBox = el('label', { class: 'radio' }, el('input', { type: 'checkbox', id: 'wt' }), 'Trabajar en un worktree aparte (carpeta propia, no pisa a otros agentes del mismo repo)');
-  const wtHint = el('div', { class: 'hint' });
-  const nameInput = el('input', { type: 'text', placeholder: 'Se completa solo: feature · repo' });
-  const promptInput = el('textarea', { placeholder: 'Opcional: lo que querés que haga apenas arranque' });
+  const notice = el('div', { class: 'notice hidden' });
+  const useMain = el('input', { type: 'checkbox' });
+  const promptInput = el('textarea', { placeholder: 'Opcional. Lo que querés que haga: queda como objetivo del agente en el resumen.' });
 
-  function drawList() {
+  const visible = () => {
     const q = search.value.trim().toLowerCase();
-    list.replaceChildren(...repos.filter((r) => r.name.toLowerCase().includes(q)).map((r) =>
+    return repos.filter((r) => r.name.toLowerCase().includes(q));
+  };
+  function drawList() {
+    const items = visible().map((r) =>
       el('div', { class: 'repo-item' + (repo && repo.path === r.path ? ' sel' : ''), onclick: () => pickRepo(r) },
-        el('span', {}, r.name), el('small', {}, r.branch || ''))));
-    if (!list.children.length) list.append(el('div', { class: 'repo-item muted' }, 'Ningún repo coincide. Revisá las carpetas en 📁 Carpetas.'));
+        el('span', {}, r.name),
+        el('small', {}, [usedHere.has(r.path.toLowerCase()) ? 'ya en esta feature' : '', r.worktreeOf ? `carpeta de ${r.worktreeOf}` : '', r.branch || ''].filter(Boolean).join(' · '))));
+    list.replaceChildren(...(items.length ? items : [el('div', { class: 'repo-item muted' }, 'Ningún repo coincide. Revisá las carpetas en 📁 Carpetas.')]));
   }
 
   async function pickRepo(r) {
     repo = r;
     drawList();
-    branchBox.replaceChildren(el('div', { class: 'hint' }, 'Leyendo ramas…'));
-    try { branchInfo = await api('GET', `/api/branches?repo=${encodeURIComponent(r.path)}`); } catch (e) { branchInfo = { current: r.branch, branches: [] }; }
-    drawBranch();
-    const busy = S.agents.filter((a) => a.live && a.repoPath.toLowerCase() === r.path.toLowerCase() && !a.worktree);
-    const cb = wtBox.querySelector('input');
-    cb.checked = busy.length > 0;
-    wtHint.className = 'hint' + (busy.length ? ' warn' : '');
-    wtHint.textContent = busy.length
-      ? `Ya hay ${busy.length} agente(s) abiertos en la carpeta principal de ${r.name}. Usá worktree para no mezclar cambios.`
-      : 'El worktree se crea al lado del repo, en .worktrees/.';
+    useMain.checked = false;
+    let info = { dirty: 0, branch: r.branch };
+    try { info = await api('GET', `/api/repo-info?repo=${encodeURIComponent(r.path)}&feature=${featureSel.value}`); } catch { /* se lanza igual */ }
+    if (repo !== r) return;
+    notice.classList.remove('hidden');
+    if (info.worktreeOf) {
+      notice.className = 'notice';
+      notice.replaceChildren(`Esta carpeta ya es un worktree. El agente trabaja ahí mismo, en la rama `, el('code', {}, info.branch || '?'), '.');
+    } else if (info.dirty) {
+      notice.className = 'notice warn';
+      notice.replaceChildren(
+        `Este repo tiene ${info.dirty} cambio${info.dirty > 1 ? 's' : ''} sin commitear. El agente arranca en una carpeta aparte desde el último commit, así que no los va a ver. `,
+        el('label', { class: 'radio' }, useMain, 'Trabajar en la carpeta principal, con esos cambios'));
+    } else {
+      notice.className = 'notice';
+      notice.replaceChildren('Trabaja en una carpeta aparte, en la rama ', el('code', {}, info.featureBranch || '?'), ', partiendo de ', el('code', {}, info.branch || 'la rama actual'), '. Si esa rama ya existe, continúa ahí.');
+    }
+    promptInput.focus();
   }
-
-  function drawBranch() {
-    const mode = (v, label, extra) => el('label', { class: 'radio' }, el('input', { type: 'radio', name: 'bm', value: v, checked: v === 'current' }), label, extra || '');
-    const existing = el('select', { id: 'b-existing', style: 'margin-left:8px;max-width:260px' }, ...branchInfo.branches.map((b) => el('option', { value: b, selected: b === branchInfo.current }, b)));
-    const fresh = el('input', { type: 'text', id: 'b-new', placeholder: 'feat/checkout-v2', style: 'margin-left:8px;width:260px' });
-    fresh.addEventListener('focus', () => { branchBox.querySelector('input[value=new]').checked = true; });
-    existing.addEventListener('focus', () => { branchBox.querySelector('input[value=existing]').checked = true; });
-    branchBox.replaceChildren(
-      mode('current', `Rama actual (${branchInfo.current || repo.branch || '?'})`),
-      mode('existing', 'Otra rama existente', existing),
-      mode('new', 'Rama nueva', fresh),
-    );
-  }
-
-  search.addEventListener('input', drawList);
-  drawList();
 
   const launch = guard(async () => {
     if (!repo) throw new Error('Elegí un repo');
-    const mode = branchBox.querySelector('input[name=bm]:checked').value;
-    const branch = mode === 'existing' ? branchBox.querySelector('#b-existing').value : mode === 'new' ? branchBox.querySelector('#b-new').value : '';
-    const worktree = wtBox.querySelector('input').checked;
-    if (worktree && mode === 'current') throw new Error('Para usar worktree elegí otra rama existente o una rama nueva (la actual ya está en la carpeta principal).');
-    btn.disabled = true; btn.textContent = 'Lanzando…';
+    btn.disabled = true; btn.textContent = 'Preparando la carpeta…';
     try {
-      const a = await api('POST', '/api/agents', {
-        featureId: featureSel.value, repoPath: repo.path, branchMode: mode, branch, worktree,
-        name: nameInput.value, prompt: promptInput.value,
-      });
+      const a = await api('POST', '/api/agents', { featureId: featureSel.value, repoPath: repo.path, useMain: useMain.checked, prompt: promptInput.value });
       back.remove();
       collapsed.delete(a.featureId);
       select(a.id);
+      if (a.copied) toast(`Carpeta lista: copié ${a.copied} archivo${a.copied > 1 ? 's' : ''} de configuración (.env, credenciales)`);
     } finally { btn.disabled = false; btn.textContent = 'Lanzar agente'; }
   });
   const btn = el('button', { class: 'primary', onclick: launch }, 'Lanzar agente');
 
+  search.addEventListener('input', drawList);
+  search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const v = visible(); if (v.length) pickRepo(v[0]); } });
+  promptInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) launch(); });
+  featureSel.addEventListener('change', () => { if (repo) pickRepo(repo); });
+  drawList();
+
   const back = modal([
     el('h2', {}, 'Nuevo agente'),
-    el('p', { class: 'sub' }, 'Abre Claude Code en el repo y la rama que elijas, dentro del panel.'),
+    el('p', { class: 'sub' }, 'Elegí el repo y listo. El panel le arma su carpeta y su rama; vos no configurás nada.'),
     el('div', { class: 'field' }, el('label', {}, 'Feature'), featureSel),
-    el('div', { class: 'field' }, el('label', {}, 'Repo'), search, el('div', { style: 'height:6px' }), list),
-    el('div', { class: 'field' }, el('label', {}, 'Rama'), branchBox, wtBox, wtHint),
-    el('div', { class: 'field' }, el('label', {}, 'Nombre del agente'), nameInput),
-    el('div', { class: 'field' }, el('label', {}, 'Primera instrucción'), promptInput),
+    el('div', { class: 'field' }, el('label', {}, 'Repo'), search, el('div', { style: 'height:6px' }), list, el('div', { style: 'height:8px' }), notice),
+    el('div', { class: 'field' }, el('label', {}, '¿Qué tiene que hacer?'), promptInput, el('div', { class: 'hint' }, 'Ctrl+Enter para lanzar.')),
     el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
   ]);
   setTimeout(() => search.focus(), 30);

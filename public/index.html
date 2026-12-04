@@ -9,7 +9,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="logo">◆</span> Panel de agentes</div>
+    <div class="brand" id="brand" title="Ver el resumen de todo"><span class="logo">◆</span> Panel de agentes</div>
     <div class="summary" id="summary"></div>
     <div class="actions">
       <button class="ghost" id="btn-notify" title="Avisarme cuando un agente me espera">🔔 Avisos</button>
@@ -27,20 +27,12 @@
     </aside>
 
     <main class="main">
-      <div id="empty" class="empty">
-        <h1>¿En qué están tus agentes?</h1>
-        <p>Cada <b>feature</b> agrupa los agentes que trabajan en lo mismo, estén en un repo o en varios.</p>
-        <ol>
-          <li>Creá una feature con <b>+ Feature</b>.</li>
-          <li>En su bloque tocá <b>+ agente</b>, elegí el repo y la rama.</li>
-          <li>Tocá un agente para ver su terminal y hablar con él.</li>
-        </ol>
-        <p class="muted">Estados: <span class="pill working">trabajando</span> <span class="pill waiting">esperándote</span> <span class="pill closed">cerrada</span></p>
-      </div>
+      <div id="overview" class="overview"></div>
 
       <div id="agent-view" class="agent-view hidden">
         <div class="agent-bar">
           <div class="agent-title">
+            <button class="ghost small" id="av-back" title="Volver al resumen">← Resumen</button>
             <span id="av-dot" class="dot"></span>
             <div>
               <div id="av-name" class="av-name"></div>
@@ -50,7 +42,7 @@
           <div class="agent-actions">
             <select id="av-feature" title="Mover a otra feature"></select>
             <button class="ghost" id="av-open" title="Abrir la carpeta">📂</button>
-            <button class="ghost" id="av-rename">Renombrar</button>
+            <button class="ghost" id="av-rename">Editar objetivo</button>
             <button class="primary" id="av-resume">Reanudar</button>
             <button class="danger" id="av-stop">Detener</button>
             <button class="ghost" id="av-remove">Quitar</button>
