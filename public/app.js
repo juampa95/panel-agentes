@@ -310,10 +310,12 @@ function ensureTerminal(id) {
 
   // Ctrl+C con selección copia; Ctrl+V pega; Shift+Enter = salto de línea en Claude Code.
   term.attachCustomKeyEventHandler((e) => {
+    // Shift+Enter se frena en todos los eventos (keydown y keypress): si no, el keypress
+    // manda además un Enter común y el mensaje se envía en vez de saltar de línea.
+    if (e.shiftKey && e.key === 'Enter') { if (e.type === 'keydown') sendInput(id, '\x1b\r'); return false; }
     if (e.type !== 'keydown') return true;
     if (e.ctrlKey && e.key === 'c' && term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); return false; }
     if (e.ctrlKey && e.key === 'v') return false;
-    if (e.shiftKey && e.key === 'Enter') { sendInput(id, '\x1b\r'); return false; }
     return true;
   });
   term.onData((d) => sendInput(id, d));
