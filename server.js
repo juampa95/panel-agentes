@@ -1,0 +1,420 @@
+'use strict';
+// Panel de agentes: agrupa sesiones de Claude Code por feature y las muestra en el navegador.
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const pty = require('node-pty');
+const { WebSocketServer } = require('ws');
+const store = require('./lib/store');
+const repos = require('./lib/repos');
+
+const { config, state } = store;
+const PORT = Number(process.env.PANEL_PORT || config.port || 4317);
+const HOOK_SETTINGS = store.writeHookSettings(path.join(__dirname, 'hook.js'));
+const CLAUDE = repos.resolveClaude(config.claudePath);
+const BUFFER_MAX = 400 * 1024;
+const INHERITED_SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(CHILD_\w+|ENTRYPOINT|SSE_PORT|MESSAGING_\w+|SESSION_\w+))$/;
+const COLORS = ['#9b5cff', '#FB3D01', '#2bb673', '#2d9cdb', '#f2c94c', '#eb5757', '#bb6bd9', '#56ccf2'];
+
+// Runtime por agente: terminal viva (si hay), buffer de salida y navegadores conectados.
+const runtimes = new Map();
+function rt(id) {
+  if (!runtimes.has(id)) runtimes.set(id, { term: null, chunks: [], size: 0, clients: new Set(), cols: 120, rows: 32 });
+  return runtimes.get(id);
+}
+
+// Al arrancar, nada está vivo: lo que figuraba abierto queda cerrado y se puede reanudar.
+for (const a of state.agents) {
+  if (a.status !== 'closed') { a.status = 'closed'; a.detail = 'El panel se reinició'; a.statusSince = Date.now(); }
+}
+store.saveStateNow();
+
+// ---------- utilidades ----------
+const now = () => Date.now();
+const newId = () => crypto.randomBytes(6).toString('hex');
+const findAgent = (id) => state.agents.find((a) => a.id === id);
+const findFeature = (id) => state.features.find((f) => f.id === id);
+
+function publicState() {
+  return {
+    config: { roots: config.roots, port: PORT },
+    features: state.features,
+    agents: state.agents.map((a) => ({ ...a, live: !!(runtimes.get(a.id) || {}).term })),
+  };
+}
+
+const eventClients = new Set();
+let broadcastTimer = null;
+function changed() {
+  store.saveState();
+  clearTimeout(broadcastTimer);
+  broadcastTimer = setTimeout(() => {
+    const msg = JSON.stringify({ type: 'state', ...publicState() });
+    for (const ws of eventClients) if (ws.readyState === 1) ws.send(msg);
+  }, 60);
+}
+
+function setStatus(a, status, detail) {
+  if (a.status !== status) a.statusSince = now();
+  a.status = status;
+  if (detail !== undefined) a.detail = detail;
+  a.updatedAt = now();
+}
+
+function pushOutput(id, data) {
+  const r = rt(id);
+  r.chunks.push(data);
+  r.size += data.length;
+  while (r.size > BUFFER_MAX && r.chunks.length > 1) r.size -= r.chunks.shift().length;
+  for (const ws of r.clients) if (ws.readyState === 1) ws.send(data);
+}
+
+// ---------- terminales ----------
+function spawnAgent(a, { resume = false, prompt } = {}) {
+  const r = rt(a.id);
+  if (r.term) return;
+  const args = ['--settings', HOOK_SETTINGS, '-n', a.name];
+  if (resume && a.hasConversation && a.sessionId) {
+    args.push('--resume', a.sessionId);
+  } else {
+    a.sessionId = crypto.randomUUID();
+    args.push('--session-id', a.sessionId);
+  }
+  if (prompt) args.push(prompt);
+
+  const env = { ...process.env, PANEL_AGENT_ID: a.id, PANEL_PORT: String(PORT), PANEL_TOKEN: config.token };
+  // Si el panel se lanzó desde una sesión de Claude Code, no heredar sus marcas de "sesión hija":
+  // con ellas el agente no guarda el transcript y después no se puede reanudar.
+  for (const k of Object.keys(env)) if (INHERITED_SESSION_ENV.test(k)) delete env[k];
+
+  if (!fs.existsSync(a.cwd)) {
+    setStatus(a, 'closed', 'La carpeta ya no existe: ' + a.cwd);
+    changed();
+    return;
+  }
+
+  const [file, pre] = CLAUDE;
+  let term;
+  try {
+    term = pty.spawn(file, [...pre, ...args], {
+      name: 'xterm-256color', cols: r.cols, rows: r.rows, cwd: a.cwd, env,
+    });
+  } catch (e) {
+    setStatus(a, 'closed', 'No se pudo lanzar claude: ' + e.message);
+    changed();
+    return;
+  }
+  r.term = term;
+  r.stopping = false;
+  const startedAt = now();
+  const resuming = resume && a.hasConversation;
+  if (r.chunks.length) pushOutput(a.id, '\r\n\x1b[90m──────── ' + (resume ? 'reanudada' : 'nueva sesión') + ' ────────\x1b[0m\r\n');
+  setStatus(a, 'working', resume ? 'Reanudando…' : 'Arrancando…');
+  a.activity = null;
+  a.hookSeen = false;
+  changed();
+  // Antes de que arranque la sesión (y de que corran los hooks) claude puede frenar en una
+  // pregunta, como "¿confiás en esta carpeta?". Si no hay señales, es que te está esperando.
+  setTimeout(() => {
+    if (r.term === term && !a.hookSeen && a.status === 'working') {
+      setStatus(a, 'waiting', 'Revisá la terminal: puede estar pidiéndote una confirmación');
+      changed();
+    }
+  }, 8000);
+
+  term.onData((d) => pushOutput(a.id, d));
+  term.onExit(({ exitCode }) => {
+    r.term = null;
+    let detail;
+    if (r.stopping) detail = 'Detenida desde el panel';
+    else if (exitCode === 0) detail = 'Sesión cerrada';
+    else if (resuming && now() - startedAt < 10000) {
+      // No encontró la conversación: la próxima vez "Reanudar" abre una sesión nueva.
+      a.hasConversation = false;
+      detail = 'No se pudo reanudar la conversación; “Reanudar” abre una sesión nueva';
+    } else detail = `Terminó con error (${exitCode})`;
+    pushOutput(a.id, `\r\n\x1b[90m[claude terminó${exitCode != null ? ' · código ' + exitCode : ''}]\x1b[0m\r\n`);
+    setStatus(a, 'closed', detail);
+    a.activity = null;
+    changed();
+  });
+}
+
+function onHook(agentId, event, p = {}) {
+  const a = findAgent(agentId);
+  if (!a) return;
+  a.hookSeen = true;
+  switch (event) {
+    case 'SessionStart':
+      if (p.session_id) a.sessionId = p.session_id;
+      if (p.source === 'resume') a.hasConversation = true;
+      if (p.source === 'clear') a.hasConversation = false;
+      setStatus(a, 'waiting', p.source === 'resume' ? 'Reanudada, esperando tu mensaje' : 'Lista, esperando tu mensaje');
+      break;
+    case 'UserPromptSubmit':
+      a.hasConversation = true;
+      if (p.prompt) a.lastPrompt = p.prompt.replace(/\s+/g, ' ').slice(0, 200);
+      a.activity = null;
+      setStatus(a, 'working', a.lastPrompt || 'Trabajando');
+      break;
+    case 'PostToolUse':
+      a.activity = p.tool_name || null;
+      if (a.status !== 'working') setStatus(a, 'working', a.lastPrompt || 'Trabajando');
+      else a.updatedAt = now();
+      break;
+    case 'Notification':
+      setStatus(a, 'waiting', p.message || 'Te necesita');
+      break;
+    case 'Stop':
+      a.activity = null;
+      setStatus(a, 'waiting', 'Terminó, te toca');
+      break;
+    case 'SessionEnd':
+      a.activity = null;
+      setStatus(a, 'closed', 'Sesión cerrada');
+      break;
+    default:
+      return;
+  }
+  changed();
+}
+
+// ---------- HTTP ----------
+function parseCookies(header) {
+  const out = {};
+  for (const part of (header || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function hostOk(req) {
+  const h = (req.headers.host || '').replace(/:\d+$/, '');
+  return h === '127.0.0.1' || h === 'localhost';
+}
+function authed(req) {
+  return parseCookies(req.headers.cookie).pa_token === config.token || req.headers['x-panel-token'] === config.token;
+}
+function send(res, code, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; if (raw.length > 1e6) { reject(new Error('Body demasiado grande')); req.destroy(); } });
+    req.on('end', () => { try { resolve(raw ? JSON.parse(raw) : {}); } catch { reject(new Error('JSON inválido')); } });
+  });
+}
+
+const STATIC = {
+  '/': ['public/index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
+  '/vendor/xterm.js': ['node_modules/@xterm/xterm/lib/xterm.js', 'text/javascript; charset=utf-8'],
+  '/vendor/xterm.css': ['node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8'],
+  '/vendor/addon-fit.js': ['node_modules/@xterm/addon-fit/lib/addon-fit.js', 'text/javascript; charset=utf-8'],
+};
+
+async function api(req, res, url) {
+  const m = req.method;
+  const p = url.pathname;
+  let mm;
+
+  if (p === '/api/hook' && m === 'POST') {
+    const b = await readBody(req);
+    onHook(b.agentId, b.event, b.payload);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/state' && m === 'GET') return send(res, 200, publicState());
+
+  if (p === '/api/config' && m === 'POST') {
+    const b = await readBody(req);
+    if (!Array.isArray(b.roots)) throw new Error('roots tiene que ser una lista');
+    config.roots = [...new Set(b.roots.map((r) => path.resolve(String(r))))].filter((r) => fs.existsSync(r));
+    store.saveConfig();
+    changed();
+    return send(res, 200, { roots: config.roots });
+  }
+  if (p === '/api/fs' && m === 'GET') return send(res, 200, repos.listDir(url.searchParams.get('path') || ''));
+  if (p === '/api/repos' && m === 'GET') return send(res, 200, repos.scan(config.roots));
+  if (p === '/api/branches' && m === 'GET') return send(res, 200, await repos.branches(url.searchParams.get('repo')));
+
+  // features
+  if (p === '/api/features' && m === 'POST') {
+    const b = await readBody(req);
+    const name = String(b.name || '').trim();
+    if (!name) throw new Error('Poné un nombre para la feature');
+    const f = { id: newId(), name, color: COLORS[state.features.length % COLORS.length], createdAt: now() };
+    state.features.push(f);
+    changed();
+    return send(res, 200, f);
+  }
+  if ((mm = p.match(/^\/api\/features\/(\w+)$/))) {
+    const f = findFeature(mm[1]);
+    if (!f) return send(res, 404, { error: 'Feature no encontrada' });
+    if (m === 'PATCH') {
+      const b = await readBody(req);
+      if (b.name) f.name = String(b.name).trim();
+      if (b.color) f.color = String(b.color);
+      if (typeof b.archived === 'boolean') f.archived = b.archived;
+      changed();
+      return send(res, 200, f);
+    }
+    if (m === 'DELETE') {
+      const agents = state.agents.filter((a) => a.featureId === f.id);
+      if (agents.some((a) => (runtimes.get(a.id) || {}).term)) throw new Error('Hay agentes abiertos en esta feature. Cerralos primero.');
+      state.agents = state.agents.filter((a) => a.featureId !== f.id);
+      state.features = state.features.filter((x) => x.id !== f.id);
+      agents.forEach((a) => runtimes.delete(a.id));
+      changed();
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  // agentes
+  if (p === '/api/agents' && m === 'POST') {
+    const b = await readBody(req);
+    const f = findFeature(b.featureId);
+    if (!f) throw new Error('Elegí una feature');
+    if (!b.repoPath) throw new Error('Elegí un repo');
+    const repoPath = path.resolve(b.repoPath);
+    const prep = await repos.prepare(repoPath, { mode: b.branchMode || 'current', branch: (b.branch || '').trim(), worktree: !!b.worktree });
+    const repoName = path.basename(repoPath);
+    const a = {
+      id: newId(),
+      featureId: f.id,
+      name: String(b.name || '').trim() || `${f.name} · ${repoName}`,
+      repoName,
+      repoPath,
+      cwd: prep.cwd,
+      branch: prep.branch,
+      worktree: prep.worktree,
+      sessionId: null,
+      hasConversation: false,
+      status: 'working',
+      detail: 'Arrancando…',
+      createdAt: now(),
+      statusSince: now(),
+      updatedAt: now(),
+    };
+    state.agents.push(a);
+    spawnAgent(a, { prompt: String(b.prompt || '').trim() || undefined });
+    changed();
+    return send(res, 200, a);
+  }
+  if ((mm = p.match(/^\/api\/agents\/(\w+)(?:\/(\w+))?$/))) {
+    const a = findAgent(mm[1]);
+    if (!a) return send(res, 404, { error: 'Agente no encontrado' });
+    const action = mm[2];
+    const r = runtimes.get(a.id);
+    if (action === 'resume' && m === 'POST') { spawnAgent(a, { resume: true }); return send(res, 200, { ok: true }); }
+    if (action === 'stop' && m === 'POST') { if (r && r.term) { r.stopping = true; r.term.kill(); } return send(res, 200, { ok: true }); }
+    if (action === 'open' && m === 'POST') { openFolder(a.cwd); return send(res, 200, { ok: true }); }
+    if (!action && m === 'PATCH') {
+      const b = await readBody(req);
+      if (b.featureId && findFeature(b.featureId)) a.featureId = b.featureId;
+      if (b.name) a.name = String(b.name).trim();
+      changed();
+      return send(res, 200, a);
+    }
+    if (!action && m === 'DELETE') {
+      if (r && r.term) throw new Error('El agente está abierto. Detenelo primero.');
+      state.agents = state.agents.filter((x) => x.id !== a.id);
+      runtimes.delete(a.id);
+      changed();
+      return send(res, 200, { ok: true });
+    }
+  }
+  return send(res, 404, { error: 'No existe' });
+}
+
+function openFolder(dir) {
+  const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  spawn(cmd, [dir], { detached: true, stdio: 'ignore' }).unref();
+}
+
+const server = http.createServer(async (req, res) => {
+  if (!hostOk(req)) return send(res, 403, { error: 'Host no permitido' });
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  // Login con el link que imprime la consola: deja la cookie y limpia la URL.
+  if (url.searchParams.get('t')) {
+    if (url.searchParams.get('t') !== config.token) return send(res, 403, 'Token inválido', 'text/plain; charset=utf-8');
+    res.writeHead(302, { 'set-cookie': `pa_token=${config.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, location: '/' });
+    return res.end();
+  }
+  if (!authed(req)) {
+    return send(res, 401, '<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;background:#111;color:#eee;padding:40px">' +
+      '<h2>Panel de agentes</h2><p>Abrí el link con token que muestra la consola al arrancar (<code>npm start</code>).</p></body>', 'text/html; charset=utf-8');
+  }
+
+  try {
+    if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    const s = STATIC[url.pathname];
+    if (s && req.method === 'GET') return send(res, 200, fs.readFileSync(path.join(__dirname, s[0])), s[1]);
+    return send(res, 404, 'No existe', 'text/plain; charset=utf-8');
+  } catch (e) {
+    return send(res, 400, { error: e.message });
+  }
+});
+
+// ---------- WebSockets ----------
+const wss = new WebSocketServer({ noServer: true });
+server.on('upgrade', (req, socket, head) => {
+  const origin = req.headers.origin || '';
+  const originOk = !origin || /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin);
+  if (!hostOk(req) || !originOk || !authed(req)) { socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+wss.on('connection', (ws, req) => {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  if (url.pathname === '/ws/events') {
+    eventClients.add(ws);
+    ws.send(JSON.stringify({ type: 'state', ...publicState() }));
+    ws.on('close', () => eventClients.delete(ws));
+    return;
+  }
+  if (url.pathname === '/ws/term') {
+    const id = url.searchParams.get('id');
+    if (!findAgent(id)) { ws.close(); return; }
+    const r = rt(id);
+    if (r.chunks.length) ws.send(r.chunks.join(''));
+    r.clients.add(ws);
+    ws.on('message', (raw) => {
+      let msg;
+      try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (msg.t === 'i' && r.term) r.term.write(msg.d);
+      if (msg.t === 'r' && msg.c > 10 && msg.r > 4) {
+        r.cols = Math.min(msg.c, 500); r.rows = Math.min(msg.r, 200);
+        if (r.term) { try { r.term.resize(r.cols, r.rows); } catch { /* terminal cerrándose */ } }
+      }
+    });
+    ws.on('close', () => r.clients.delete(ws));
+    return;
+  }
+  ws.close();
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  const link = `http://127.0.0.1:${PORT}/?t=${config.token}`;
+  console.log('\n  Panel de agentes listo');
+  console.log('  ' + link + '\n');
+  console.log('  claude: ' + [CLAUDE[0], ...CLAUDE[1]].join(' '));
+  console.log('  datos:  ' + store.DIR + '\n');
+  if (!process.argv.includes('--no-open')) {
+    if (process.platform === 'win32') spawn('cmd.exe', ['/c', 'start', '', link], { detached: true, stdio: 'ignore' }).unref();
+    else openFolder(link);
+  }
+});
+
+function shutdown() {
+  for (const r of runtimes.values()) if (r.term) { try { r.term.kill(); } catch { /* ya cerrada */ } }
+  store.saveStateNow();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

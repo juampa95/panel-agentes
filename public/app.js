@@ -1,0 +1,506 @@
+'use strict';
+/* global Terminal, FitAddon */
+
+// ---------- estado ----------
+let S = { features: [], agents: [], config: { roots: [] } };
+let selectedId = (location.hash.match(/^#a=(\w+)/) || [])[1] || localStorage.getItem('pa.selected') || null;
+const collapsed = new Set(JSON.parse(localStorage.getItem('pa.collapsed') || '[]'));
+const unseen = new Set();
+const terms = new Map(); // agentId -> { term, fit, ws, el, banner }
+let reposCache = null;
+let firstState = true;
+
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (k === 'style') n.style.cssText = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return n;
+};
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+}
+
+function toast(msg, err = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast' + (err ? ' err' : '');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.add('hidden'), err ? 6000 : 2500);
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+
+function ago(ts) {
+  if (!ts) return '';
+  const s = Math.max(0, (Date.now() - ts) / 1000);
+  if (s < 60) return 'recién';
+  if (s < 3600) return `hace ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `hace ${Math.floor(s / 3600)} h`;
+  return `hace ${Math.floor(s / 86400)} d`;
+}
+const STATUS_LABEL = { working: 'trabajando', waiting: 'esperándote', closed: 'cerrada' };
+
+// ---------- eventos en vivo ----------
+function connectEvents() {
+  const ws = new WebSocket(`ws://${location.host}/ws/events`);
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type !== 'state') return;
+    const prev = new Map(S.agents.map((a) => [a.id, a.status]));
+    S = msg;
+    if (!firstState) {
+      for (const a of S.agents) {
+        if (a.status === 'waiting' && prev.get(a.id) === 'working') onWaiting(a);
+      }
+    }
+    firstState = false;
+    render();
+    if (!S.config.roots.length && !document.querySelector('.backdrop')) openRootsModal(true);
+  };
+  ws.onclose = () => setTimeout(connectEvents, 1500);
+}
+
+function onWaiting(a) {
+  if (a.id !== selectedId || document.hidden) unseen.add(a.id);
+  if ((document.hidden || a.id !== selectedId) && 'Notification' in window && Notification.permission === 'granted') {
+    const f = S.features.find((x) => x.id === a.featureId);
+    const n = new Notification(`${a.name} te espera`, { body: `${f ? f.name + ' · ' : ''}${a.detail || ''}`, tag: a.id });
+    n.onclick = () => { window.focus(); select(a.id); n.close(); };
+  }
+}
+
+// ---------- render ----------
+function render() {
+  renderSummary();
+  renderFeatures();
+  renderAgentView();
+  const waiting = S.agents.filter((a) => a.status === 'waiting').length;
+  document.title = (waiting ? `(${waiting}) ` : '') + 'Panel de agentes';
+}
+
+function renderSummary() {
+  const working = S.agents.filter((a) => a.status === 'working').length;
+  const waiting = S.agents.filter((a) => a.status === 'waiting').length;
+  $('#summary').replaceChildren(
+    el('span', { class: 'pill waiting' }, `${waiting} esperándote`),
+    el('span', { class: 'pill working' }, `${working} trabajando`),
+    el('span', { class: 'pill closed' }, `${S.features.length} features`),
+  );
+}
+
+function featureAgents(fid) {
+  const order = { waiting: 0, working: 1, closed: 2 };
+  return S.agents.filter((a) => a.featureId === fid)
+    .sort((a, b) => order[a.status] - order[b.status] || (b.statusSince || 0) - (a.statusSince || 0));
+}
+
+function renderFeatures() {
+  const q = $('#filter').value.trim().toLowerCase();
+  const box = $('#features');
+  const blocks = [];
+  if (!S.features.length) {
+    blocks.push(el('div', { class: 'muted', style: 'padding:4px 16px' }, 'Todavía no hay features. Creá la primera con “+ Feature”.'));
+  }
+  const features = [...S.features].sort((a, b) => featureRank(a) - featureRank(b) || b.createdAt - a.createdAt);
+  for (const f of features) {
+    let agents = featureAgents(f.id);
+    const fMatch = f.name.toLowerCase().includes(q);
+    if (q && !fMatch) agents = agents.filter((a) => [a.name, a.repoName, a.branch].join(' ').toLowerCase().includes(q));
+    if (q && !fMatch && !agents.length) continue;
+
+    const counts = { working: 0, waiting: 0, closed: 0 };
+    featureAgents(f.id).forEach((a) => counts[a.status]++);
+    const isOpen = !collapsed.has(f.id) || !!q;
+    const repoNames = [...new Set(featureAgents(f.id).map((a) => a.repoName))];
+
+    const head = el('div', { class: 'f-head', onclick: () => toggle(f.id) },
+      el('span', { class: 'f-chev' }, isOpen ? '▾' : '▸'),
+      el('span', { class: 'f-color', style: `background:${f.color}` }),
+      el('span', { class: 'f-name', title: f.name }, f.name),
+      el('button', { class: 'ghost small', title: 'Nuevo agente en esta feature', onclick: (e) => { e.stopPropagation(); openNewAgentModal(f.id); } }, '+ agente'),
+      el('button', { class: 'ghost small', title: 'Opciones', onclick: (e) => { e.stopPropagation(); featureMenu(e, f); } }, '⋯'),
+    );
+    const sub = el('div', { class: 'f-sub', onclick: () => toggle(f.id) },
+      counts.waiting ? el('span', { class: 'pill waiting' }, `${counts.waiting} esperándote`) : null,
+      counts.working ? el('span', { class: 'pill working' }, `${counts.working} trabajando`) : null,
+      !counts.waiting && !counts.working ? el('span', { class: 'pill closed' }, agents.length ? 'inactiva' : 'sin agentes') : null,
+      repoNames.length ? el('span', { class: 'pill closed', title: repoNames.join(', ') }, `${repoNames.length} repo${repoNames.length > 1 ? 's' : ''}`) : null,
+    );
+    const block = el('div', { class: 'feature' + (counts.waiting ? ' has-waiting' : '') }, head, sub);
+    if (isOpen) {
+      const body = el('div', { class: 'f-body' });
+      for (const a of agents) body.append(agentRow(a));
+      if (!agents.length) body.append(el('div', { class: 'f-foot' }, el('button', { class: 'small', onclick: () => openNewAgentModal(f.id) }, '+ Lanzar el primer agente')));
+      block.append(body);
+    }
+    blocks.push(block);
+  }
+  box.replaceChildren(...blocks);
+}
+
+function featureRank(f) {
+  const ag = S.agents.filter((a) => a.featureId === f.id);
+  if (ag.some((a) => a.status === 'waiting')) return 0;
+  if (ag.some((a) => a.status === 'working')) return 1;
+  return 2;
+}
+
+function agentRow(a) {
+  const detail = a.status === 'working' && a.activity ? `${a.activity} · ${a.detail || ''}` : a.detail || '';
+  return el('div', {
+    class: `agent${a.id === selectedId ? ' selected' : ''}${unseen.has(a.id) ? ' unseen' : ''}`,
+    onclick: () => select(a.id),
+    title: a.cwd,
+  },
+  el('span', { class: `dot ${a.status}` }),
+  el('div', { style: 'min-width:0' },
+    el('div', { class: 'a-name' }, a.name),
+    el('div', { class: 'a-meta' }, `${a.repoName} · ${a.branch || '?'}${a.worktree ? ' · worktree' : ''}`),
+    el('div', { class: 'a-detail' }, `${STATUS_LABEL[a.status]}${detail ? ' — ' + detail : ''}`),
+  ),
+  el('span', { class: 'a-time' }, ago(a.statusSince)),
+  );
+}
+
+function toggle(fid) {
+  collapsed.has(fid) ? collapsed.delete(fid) : collapsed.add(fid);
+  localStorage.setItem('pa.collapsed', JSON.stringify([...collapsed]));
+  renderFeatures();
+}
+
+// ---------- vista de un agente ----------
+function select(id) {
+  selectedId = id;
+  localStorage.setItem('pa.selected', id || '');
+  unseen.delete(id);
+  render();
+}
+
+function renderAgentView() {
+  const a = S.agents.find((x) => x.id === selectedId);
+  $('#empty').classList.toggle('hidden', !!a);
+  $('#agent-view').classList.toggle('hidden', !a);
+  for (const [id, t] of terms) t.el.classList.toggle('hidden', id !== selectedId);
+  if (!a) return;
+
+  const f = S.features.find((x) => x.id === a.featureId);
+  $('#av-dot').className = `dot ${a.status}`;
+  $('#av-name').textContent = a.name;
+  $('#av-meta').textContent = `${f ? f.name + ' · ' : ''}${a.repoName} · ${a.branch || '?'} · ${STATUS_LABEL[a.status]} ${ago(a.statusSince)} · ${a.cwd}`;
+  $('#av-resume').classList.toggle('hidden', a.live);
+  $('#av-stop').classList.toggle('hidden', !a.live);
+  $('#av-remove').classList.toggle('hidden', a.live);
+  const sel = $('#av-feature');
+  sel.replaceChildren(...S.features.map((x) => el('option', { value: x.id, selected: x.id === a.featureId }, '↪ ' + x.name)));
+
+  const t = ensureTerminal(a.id);
+  t.banner.classList.toggle('hidden', a.live);
+  t.banner.querySelector('span').textContent = a.hasConversation ? 'La sesión está cerrada. Podés reanudarla con todo su historial.' : 'La sesión está cerrada.';
+  requestAnimationFrame(() => { fitTerm(a.id); if (a.live) t.term.focus(); });
+}
+
+function ensureTerminal(id) {
+  if (terms.has(id)) return terms.get(id);
+  const wrap = el('div', { class: 'term-wrap' });
+  const banner = el('div', { class: 'closed-banner hidden' },
+    el('span', {}, ''),
+    el('button', { class: 'primary', onclick: guard(() => api('POST', `/api/agents/${id}/resume`)) }, 'Reanudar'));
+  const host = el('div', { style: 'position:relative;height:100%' }, wrap, banner);
+  $('#terminals').append(host);
+
+  const term = new Terminal({
+    fontFamily: 'Cascadia Mono, Consolas, "Courier New", monospace',
+    fontSize: 13,
+    cursorBlink: true,
+    scrollback: 5000,
+    allowProposedApi: true,
+    theme: { background: '#0b0b10', foreground: '#e6e4f0', cursor: '#9b5cff', selectionBackground: '#4b2f8099' },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(wrap);
+
+  const t = { term, fit, ws: null, el: host, banner };
+  terms.set(id, t);
+
+  // Ctrl+C con selección copia; Ctrl+V pega; Shift+Enter = salto de línea en Claude Code.
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== 'keydown') return true;
+    if (e.ctrlKey && e.key === 'c' && term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); return false; }
+    if (e.ctrlKey && e.key === 'v') return false;
+    if (e.shiftKey && e.key === 'Enter') { sendInput(id, '\x1b\r'); return false; }
+    return true;
+  });
+  term.onData((d) => sendInput(id, d));
+  new ResizeObserver(() => fitTerm(id)).observe(wrap);
+  connectTerm(id);
+  return t;
+}
+
+function connectTerm(id) {
+  const t = terms.get(id);
+  if (!t) return;
+  const ws = new WebSocket(`ws://${location.host}/ws/term?id=${encodeURIComponent(id)}`);
+  t.ws = ws;
+  ws.onopen = () => { t.term.reset(); fitTerm(id, true); };
+  ws.onmessage = (ev) => t.term.write(ev.data);
+  ws.onclose = () => { if (terms.has(id) && S.agents.some((a) => a.id === id)) setTimeout(() => connectTerm(id), 1500); };
+}
+
+function sendInput(id, d) {
+  const t = terms.get(id);
+  if (t && t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ t: 'i', d }));
+}
+
+function fitTerm(id, force = false) {
+  const t = terms.get(id);
+  if (!t || t.el.classList.contains('hidden')) return;
+  try { t.fit.fit(); } catch { return; }
+  const { cols, rows } = t.term;
+  if (force || cols !== t.cols || rows !== t.rows) {
+    t.cols = cols; t.rows = rows;
+    if (t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ t: 'r', c: cols, r: rows }));
+  }
+}
+
+function disposeTerminal(id) {
+  const t = terms.get(id);
+  if (!t) return;
+  terms.delete(id);
+  try { t.ws && t.ws.close(); } catch { /* ya cerrado */ }
+  t.term.dispose();
+  t.el.remove();
+}
+
+// ---------- acciones de la barra ----------
+const current = () => S.agents.find((a) => a.id === selectedId);
+$('#av-resume').onclick = guard(() => api('POST', `/api/agents/${selectedId}/resume`));
+$('#av-stop').onclick = guard(async () => {
+  if (!confirm('¿Detener este agente? Después lo podés reanudar.')) return;
+  await api('POST', `/api/agents/${selectedId}/stop`);
+});
+$('#av-open').onclick = guard(() => api('POST', `/api/agents/${selectedId}/open`));
+$('#av-remove').onclick = guard(async () => {
+  const a = current();
+  if (!confirm(`¿Quitar "${a.name}" del panel? No borra la rama ni la carpeta.`)) return;
+  await api('DELETE', `/api/agents/${a.id}`);
+  disposeTerminal(a.id);
+  select(null);
+});
+$('#av-rename').onclick = guard(async () => {
+  const a = current();
+  const name = prompt('Nombre del agente', a.name);
+  if (name && name.trim()) await api('PATCH', `/api/agents/${a.id}`, { name });
+});
+$('#av-feature').onchange = guard(async (e) => { await api('PATCH', `/api/agents/${selectedId}`, { featureId: e.target.value }); toast('Agente movido'); });
+
+$('#filter').oninput = () => renderFeatures();
+$('#btn-feature').onclick = () => openFeatureModal();
+$('#btn-roots').onclick = () => openRootsModal(false);
+$('#btn-notify').onclick = async () => {
+  if (!('Notification' in window)) return toast('Este navegador no soporta avisos', true);
+  const p = await Notification.requestPermission();
+  toast(p === 'granted' ? 'Listo: te aviso cuando un agente te espere' : 'Los avisos quedaron bloqueados en el navegador', p !== 'granted');
+};
+if ('Notification' in window && Notification.permission === 'granted') $('#btn-notify').textContent = '🔔 Avisos activos';
+
+function featureMenu(e, f) {
+  closeMenu();
+  const m = el('div', { class: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
+    el('div', { onclick: () => { closeMenu(); openNewAgentModal(f.id); } }, '+ Nuevo agente'),
+    el('div', { onclick: guard(async () => { closeMenu(); const n = prompt('Nombre de la feature', f.name); if (n && n.trim()) await api('PATCH', `/api/features/${f.id}`, { name: n }); }) }, 'Renombrar'),
+    el('div', { class: 'danger', onclick: guard(async () => {
+      closeMenu();
+      const n = S.agents.filter((a) => a.featureId === f.id).length;
+      if (!confirm(`¿Borrar la feature "${f.name}"${n ? ` y sacar sus ${n} agentes del panel` : ''}? No toca repos ni ramas.`)) return;
+      await api('DELETE', `/api/features/${f.id}`);
+      S.agents.filter((a) => a.featureId === f.id).forEach((a) => disposeTerminal(a.id));
+    }) }, 'Borrar feature'),
+  );
+  document.body.append(m);
+  setTimeout(() => document.addEventListener('click', closeMenu, { once: true }));
+}
+function closeMenu() { document.querySelectorAll('.menu').forEach((m) => m.remove()); }
+
+// ---------- modales ----------
+function modal(content, { closable = true } = {}) {
+  const back = el('div', { class: 'backdrop' }, el('div', { class: 'modal' }, ...content));
+  if (closable) back.addEventListener('mousedown', (e) => { if (e.target === back) back.remove(); });
+  $('#modal-root').append(back);
+  const first = back.querySelector('input[type=text], textarea');
+  if (first) setTimeout(() => first.focus(), 30);
+  return back;
+}
+
+function openFeatureModal() {
+  const input = el('input', { type: 'text', placeholder: 'ej. checkout-v2, facturación por API…' });
+  const create = guard(async () => {
+    const f = await api('POST', '/api/features', { name: input.value });
+    back.remove();
+    toast(`Feature "${f.name}" creada`);
+    openNewAgentModal(f.id);
+  });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
+  const back = modal([
+    el('h2', {}, 'Nueva feature'),
+    el('p', { class: 'sub' }, 'Agrupa a todos los agentes que trabajan en lo mismo, aunque estén en repos distintos y con ramas de nombres distintos.'),
+    el('div', { class: 'field' }, el('label', {}, 'Nombre'), input),
+    el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), el('button', { class: 'primary', onclick: create }, 'Crear y lanzar agente')),
+  ]);
+}
+
+async function openNewAgentModal(featureId) {
+  if (!S.config.roots.length) return openRootsModal(true);
+  let repos = [];
+  try { repos = reposCache = await api('GET', '/api/repos'); } catch (e) { return toast(e.message, true); }
+
+  let repo = null;
+  let branchInfo = { current: '', branches: [] };
+
+  const featureSel = el('select', {}, ...S.features.map((f) => el('option', { value: f.id, selected: f.id === featureId }, f.name)));
+  const search = el('input', { type: 'text', placeholder: `Buscar entre ${repos.length} repos…` });
+  const list = el('div', { class: 'repo-list' });
+  const branchBox = el('div', {});
+  const wtBox = el('label', { class: 'radio' }, el('input', { type: 'checkbox', id: 'wt' }), 'Trabajar en un worktree aparte (carpeta propia, no pisa a otros agentes del mismo repo)');
+  const wtHint = el('div', { class: 'hint' });
+  const nameInput = el('input', { type: 'text', placeholder: 'Se completa solo: feature · repo' });
+  const promptInput = el('textarea', { placeholder: 'Opcional: lo que querés que haga apenas arranque' });
+
+  function drawList() {
+    const q = search.value.trim().toLowerCase();
+    list.replaceChildren(...repos.filter((r) => r.name.toLowerCase().includes(q)).map((r) =>
+      el('div', { class: 'repo-item' + (repo && repo.path === r.path ? ' sel' : ''), onclick: () => pickRepo(r) },
+        el('span', {}, r.name), el('small', {}, r.branch || ''))));
+    if (!list.children.length) list.append(el('div', { class: 'repo-item muted' }, 'Ningún repo coincide. Revisá las carpetas en 📁 Carpetas.'));
+  }
+
+  async function pickRepo(r) {
+    repo = r;
+    drawList();
+    branchBox.replaceChildren(el('div', { class: 'hint' }, 'Leyendo ramas…'));
+    try { branchInfo = await api('GET', `/api/branches?repo=${encodeURIComponent(r.path)}`); } catch (e) { branchInfo = { current: r.branch, branches: [] }; }
+    drawBranch();
+    const busy = S.agents.filter((a) => a.live && a.repoPath.toLowerCase() === r.path.toLowerCase() && !a.worktree);
+    const cb = wtBox.querySelector('input');
+    cb.checked = busy.length > 0;
+    wtHint.className = 'hint' + (busy.length ? ' warn' : '');
+    wtHint.textContent = busy.length
+      ? `Ya hay ${busy.length} agente(s) abiertos en la carpeta principal de ${r.name}. Usá worktree para no mezclar cambios.`
+      : 'El worktree se crea al lado del repo, en .worktrees/.';
+  }
+
+  function drawBranch() {
+    const mode = (v, label, extra) => el('label', { class: 'radio' }, el('input', { type: 'radio', name: 'bm', value: v, checked: v === 'current' }), label, extra || '');
+    const existing = el('select', { id: 'b-existing', style: 'margin-left:8px;max-width:260px' }, ...branchInfo.branches.map((b) => el('option', { value: b, selected: b === branchInfo.current }, b)));
+    const fresh = el('input', { type: 'text', id: 'b-new', placeholder: 'feat/checkout-v2', style: 'margin-left:8px;width:260px' });
+    fresh.addEventListener('focus', () => { branchBox.querySelector('input[value=new]').checked = true; });
+    existing.addEventListener('focus', () => { branchBox.querySelector('input[value=existing]').checked = true; });
+    branchBox.replaceChildren(
+      mode('current', `Rama actual (${branchInfo.current || repo.branch || '?'})`),
+      mode('existing', 'Otra rama existente', existing),
+      mode('new', 'Rama nueva', fresh),
+    );
+  }
+
+  search.addEventListener('input', drawList);
+  drawList();
+
+  const launch = guard(async () => {
+    if (!repo) throw new Error('Elegí un repo');
+    const mode = branchBox.querySelector('input[name=bm]:checked').value;
+    const branch = mode === 'existing' ? branchBox.querySelector('#b-existing').value : mode === 'new' ? branchBox.querySelector('#b-new').value : '';
+    const worktree = wtBox.querySelector('input').checked;
+    if (worktree && mode === 'current') throw new Error('Para usar worktree elegí otra rama existente o una rama nueva (la actual ya está en la carpeta principal).');
+    btn.disabled = true; btn.textContent = 'Lanzando…';
+    try {
+      const a = await api('POST', '/api/agents', {
+        featureId: featureSel.value, repoPath: repo.path, branchMode: mode, branch, worktree,
+        name: nameInput.value, prompt: promptInput.value,
+      });
+      back.remove();
+      collapsed.delete(a.featureId);
+      select(a.id);
+    } finally { btn.disabled = false; btn.textContent = 'Lanzar agente'; }
+  });
+  const btn = el('button', { class: 'primary', onclick: launch }, 'Lanzar agente');
+
+  const back = modal([
+    el('h2', {}, 'Nuevo agente'),
+    el('p', { class: 'sub' }, 'Abre Claude Code en el repo y la rama que elijas, dentro del panel.'),
+    el('div', { class: 'field' }, el('label', {}, 'Feature'), featureSel),
+    el('div', { class: 'field' }, el('label', {}, 'Repo'), search, el('div', { style: 'height:6px' }), list),
+    el('div', { class: 'field' }, el('label', {}, 'Rama'), branchBox, wtBox, wtHint),
+    el('div', { class: 'field' }, el('label', {}, 'Nombre del agente'), nameInput),
+    el('div', { class: 'field' }, el('label', {}, 'Primera instrucción'), promptInput),
+    el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
+  ]);
+  setTimeout(() => search.focus(), 30);
+}
+
+async function openRootsModal(required) {
+  document.querySelectorAll('.backdrop').forEach((b) => b.remove());
+  let roots = [...S.config.roots];
+  let cwd = roots[0] || '';
+  const rootsBox = el('div', { class: 'roots' });
+  const pathBox = el('div', { class: 'fs-path' });
+  const fsList = el('div', { class: 'fs-list' });
+  const addBtn = el('button', { class: 'primary', onclick: () => { if (cwd && !roots.includes(cwd)) { roots.push(cwd); drawRoots(); } } }, '+ Usar esta carpeta');
+
+  function drawRoots() {
+    rootsBox.replaceChildren(...(roots.length ? roots.map((r) => el('div', { class: 'root-item' },
+      el('span', {}, r), el('button', { class: 'ghost small', onclick: () => { roots = roots.filter((x) => x !== r); drawRoots(); } }, 'Quitar')))
+      : [el('div', { class: 'muted' }, 'Todavía no elegiste ninguna carpeta.')]));
+    saveBtn.disabled = !roots.length;
+  }
+
+  async function browse(p) {
+    let data;
+    try { data = await api('GET', `/api/fs?path=${encodeURIComponent(p || '')}`); } catch (e) { return toast(e.message, true); }
+    cwd = data.path;
+    pathBox.textContent = data.path ? `${data.path}${data.repoCount ? `  —  ${data.repoCount} repos adentro` : ''}` : 'Elegí un disco o tu carpeta de usuario';
+    addBtn.disabled = !data.path;
+    const items = [];
+    if (data.parent !== null) items.push(el('div', { class: 'fs-item', onclick: () => browse(data.parent) }, el('span', {}, '⬆ ..'), ''));
+    for (const d of data.dirs) {
+      items.push(el('div', { class: 'fs-item', onclick: () => browse(d.path) }, el('span', {}, (d.isRepo ? '📦 ' : '📁 ') + d.name), el('small', { class: 'muted' }, d.isRepo ? 'repo' : '')));
+    }
+    fsList.replaceChildren(...items);
+  }
+
+  const save = guard(async () => {
+    await api('POST', '/api/config', { roots });
+    reposCache = null;
+    back.remove();
+    toast('Carpetas guardadas');
+  });
+  const saveBtn = el('button', { class: 'primary', onclick: save }, 'Guardar');
+
+  const back = modal([
+    el('h2', {}, '¿Dónde tenés tus repos?'),
+    el('p', { class: 'sub' }, 'Elegí una o más carpetas que contengan tus repos (por ejemplo Documents\\GitHub). El panel lista los repos que haya adentro. Queda guardado en esta máquina.'),
+    el('div', { class: 'field' }, el('label', {}, 'Carpetas elegidas'), rootsBox),
+    el('div', { class: 'field' }, el('label', {}, 'Explorar'), pathBox, fsList, el('div', { class: 'row', style: 'margin-top:8px' }, addBtn)),
+    el('div', { class: 'modal-foot' }, required ? null : el('button', { onclick: () => back.remove() }, 'Cancelar'), saveBtn),
+  ], { closable: !required });
+  drawRoots();
+  browse(cwd);
+}
+
+// refresco de los "hace X min"
+setInterval(() => { renderFeatures(); const a = current(); if (a) $('#av-meta').textContent = $('#av-meta').textContent.replace(/(recién|hace \d+ \w+)/, ago(a.statusSince)); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && selectedId) { unseen.delete(selectedId); renderFeatures(); } });
+
+connectEvents();

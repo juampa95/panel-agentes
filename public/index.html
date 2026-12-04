@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panel de agentes</title>
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">◆</span> Panel de agentes</div>
+    <div class="summary" id="summary"></div>
+    <div class="actions">
+      <button class="ghost" id="btn-notify" title="Avisarme cuando un agente me espera">🔔 Avisos</button>
+      <button class="ghost" id="btn-roots" title="Carpetas donde están tus repos">📁 Carpetas</button>
+      <button class="primary" id="btn-feature">+ Feature</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="filter">
+        <input id="filter" type="search" placeholder="Filtrar por feature, repo o rama…">
+      </div>
+      <div id="features"></div>
+    </aside>
+
+    <main class="main">
+      <div id="empty" class="empty">
+        <h1>¿En qué están tus agentes?</h1>
+        <p>Cada <b>feature</b> agrupa los agentes que trabajan en lo mismo, estén en un repo o en varios.</p>
+        <ol>
+          <li>Creá una feature con <b>+ Feature</b>.</li>
+          <li>En su bloque tocá <b>+ agente</b>, elegí el repo y la rama.</li>
+          <li>Tocá un agente para ver su terminal y hablar con él.</li>
+        </ol>
+        <p class="muted">Estados: <span class="pill working">trabajando</span> <span class="pill waiting">esperándote</span> <span class="pill closed">cerrada</span></p>
+      </div>
+
+      <div id="agent-view" class="agent-view hidden">
+        <div class="agent-bar">
+          <div class="agent-title">
+            <span id="av-dot" class="dot"></span>
+            <div>
+              <div id="av-name" class="av-name"></div>
+              <div id="av-meta" class="av-meta"></div>
+            </div>
+          </div>
+          <div class="agent-actions">
+            <select id="av-feature" title="Mover a otra feature"></select>
+            <button class="ghost" id="av-open" title="Abrir la carpeta">📂</button>
+            <button class="ghost" id="av-rename">Renombrar</button>
+            <button class="primary" id="av-resume">Reanudar</button>
+            <button class="danger" id="av-stop">Detener</button>
+            <button class="ghost" id="av-remove">Quitar</button>
+          </div>
+        </div>
+        <div id="terminals" class="terminals"></div>
+      </div>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
