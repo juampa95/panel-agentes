@@ -194,8 +194,14 @@ function hostOk(req) {
   const h = (req.headers.host || '').replace(/:\d+$/, '');
   return h === '127.0.0.1' || h === 'localhost';
 }
+function tokenOk(value) {
+  if (typeof value !== 'string') return false;
+  const a = Buffer.from(value);
+  const b = Buffer.from(config.token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 function authed(req) {
-  return parseCookies(req.headers.cookie).pa_token === config.token || req.headers['x-panel-token'] === config.token;
+  return tokenOk(parseCookies(req.headers.cookie).pa_token) || tokenOk(req.headers['x-panel-token']);
 }
 function send(res, code, body, type = 'application/json; charset=utf-8') {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
@@ -342,7 +348,7 @@ const server = http.createServer(async (req, res) => {
 
   // Login con el link que imprime la consola: deja la cookie y limpia la URL.
   if (url.searchParams.get('t')) {
-    if (url.searchParams.get('t') !== config.token) return send(res, 403, 'Token inválido', 'text/plain; charset=utf-8');
+    if (!tokenOk(url.searchParams.get('t'))) return send(res, 403, 'Token inválido', 'text/plain; charset=utf-8');
     res.writeHead(302, { 'set-cookie': `pa_token=${config.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, location: '/' });
     return res.end();
   }
