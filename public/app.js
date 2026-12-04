@@ -326,6 +326,14 @@ function ensureTerminal(id) {
   // Arrastrar para seleccionar sigue funcionando igual.
   let down = null;
   wrap.addEventListener('mousedown', (e) => { down = e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.altKey ? { x: e.clientX, y: e.clientY } : null; });
+  // Copiar al seleccionar (como en la terminal de Claude Code): al soltar el mouse, si quedó
+  // texto seleccionado (arrastre, doble o triple clic) va directo al portapapeles. Se escucha en
+  // el documento para que también copie si soltás fuera de la terminal.
+  wrap.addEventListener('mousedown', () => {
+    document.addEventListener('mouseup', () => setTimeout(() => {
+      if (term.hasSelection()) navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+    }, 0), { once: true });
+  });
   wrap.addEventListener('mouseup', (e) => {
     const d = down; down = null;
     if (!d || Math.abs(e.clientX - d.x) > 3 || Math.abs(e.clientY - d.y) > 3) return;
