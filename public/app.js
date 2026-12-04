@@ -9,6 +9,7 @@ const unseen = new Set();
 const terms = new Map(); // agentId -> { term, fit, ws, el, banner }
 let reposCache = null;
 let firstState = true;
+let apagado = false;
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -70,7 +71,7 @@ function connectEvents() {
     render();
     if (!S.config.roots.length && !document.querySelector('.backdrop')) openRootsModal(true);
   };
-  ws.onclose = () => setTimeout(connectEvents, 1500);
+  ws.onclose = () => { if (!apagado) setTimeout(connectEvents, 1500); };
 }
 
 function onWaiting(a) {
@@ -378,6 +379,13 @@ $('#av-feature').onchange = guard(async (e) => { await api('PATCH', `/api/agents
 
 $('#filter').oninput = () => renderFeatures();
 $('#btn-feature').onclick = () => openFeatureModal();
+$('#btn-off').onclick = guard(async () => {
+  const live = S.agents.filter((x) => x.live).length;
+  if (!confirm(live ? `Hay ${live} agente(s) abiertos. Si apagás el panel se cierran y quedan para reanudar. ¿Apagar?` : '¿Apagar el panel?')) return;
+  await api('POST', '/api/shutdown');
+  apagado = true;
+  document.body.innerHTML = '<div style="margin:80px auto;max-width:520px;font-family:Arial,sans-serif;color:#ecebf3;line-height:1.6"><h2>Panel apagado</h2><p>Para volver a abrirlo usá el acceso directo «Panel de agentes» del escritorio.</p></div>';
+});
 $('#btn-roots').onclick = () => openRootsModal(false);
 $('#btn-notify').onclick = async () => {
   if (!('Notification' in window)) return toast('Este navegador no soporta avisos', true);

@@ -1,5 +1,6 @@
 # Abre el panel de agentes. Si ya está corriendo, solo abre el navegador; si no, lo levanta.
-# Pensado para un acceso directo: powershell -ExecutionPolicy Bypass -File abrir-panel.ps1
+# Lo lanza abrir-panel.vbs sin ventana: el panel queda en segundo plano y se apaga con el
+# botón "Apagar" de la página. La salida va a panel.log en la carpeta de datos.
 $port = 4317
 $token = $null
 $cfgDir = if ($env:PANEL_AGENTES_HOME) { $env:PANEL_AGENTES_HOME } else { Join-Path $env:USERPROFILE '.panel-agentes' }
@@ -17,7 +18,8 @@ if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyCon
   exit
 }
 
-$host.UI.RawUI.WindowTitle = 'Panel de agentes'
 Set-Location $PSScriptRoot
-if (-not (Test-Path (Join-Path $PSScriptRoot 'node_modules'))) { npm install }
-node server.js
+if (-not (Test-Path $cfgDir)) { New-Item -ItemType Directory -Force $cfgDir | Out-Null }
+$log = Join-Path $cfgDir 'panel.log'
+if (-not (Test-Path (Join-Path $PSScriptRoot 'node_modules'))) { npm install *> $log }
+node server.js *> $log

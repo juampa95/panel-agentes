@@ -334,6 +334,7 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true, context: rosterUpdate(b.agentId, b.event) });
   }
   if (p === '/api/state' && m === 'GET') return send(res, 200, publicState());
+  if (p === '/api/shutdown' && m === 'POST') { send(res, 200, { ok: true }); setTimeout(shutdown, 300); return undefined; }
 
   if (p === '/api/config' && m === 'POST') {
     const b = await readBody(req);
@@ -522,7 +523,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log('  ' + link + '\n');
   console.log('  claude: ' + [CLAUDE[0], ...CLAUDE[1]].join(' '));
   console.log('  datos:  ' + store.DIR + '\n');
-  if (!process.argv.includes('--no-open')) {
+  if (!process.argv.includes('--no-open') && !process.env.PANEL_NO_OPEN) {
     if (process.platform === 'win32') spawn('cmd.exe', ['/c', 'start', '', link], { detached: true, stdio: 'ignore' }).unref();
     else openFolder(link);
   }
