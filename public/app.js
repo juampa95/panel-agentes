@@ -271,7 +271,6 @@ function renderAgentView() {
   $('#av-meta').className = `av-meta a-status ${a.status}`;
   $('#av-resume').classList.toggle('hidden', a.live);
   $('#av-stop').classList.toggle('hidden', !a.live);
-  $('#av-remove').classList.toggle('hidden', a.live);
   const sel = $('#av-feature');
   sel.replaceChildren(...S.features.map((x) => el('option', { value: x.id, selected: x.id === a.featureId }, '↪ ' + x.name)));
 
@@ -323,8 +322,88 @@ function ensureTerminal(id) {
   });
   term.onData((d) => sendInput(id, d));
   new ResizeObserver(() => fitTerm(id)).observe(wrap);
+  // Clic simple dentro de la caja de texto de Claude: mueve el cursor ahí (con flechas).
+  // Arrastrar para seleccionar sigue funcionando igual.
+  let down = null;
+  wrap.addEventListener('mousedown', (e) => { down = e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.altKey ? { x: e.clientX, y: e.clientY } : null; });
+  wrap.addEventListener('mouseup', (e) => {
+    const d = down; down = null;
+    if (!d || Math.abs(e.clientX - d.x) > 3 || Math.abs(e.clientY - d.y) > 3) return;
+    const screen = wrap.querySelector('.xterm-screen');
+    if (!screen) return;
+    const r = screen.getBoundingClientRect();
+    const col = Math.floor((e.clientX - r.left) / (r.width / term.cols));
+    const row = Math.floor((e.clientY - r.top) / (r.height / term.rows));
+    if (col < 0 || row < 0 || col >= term.cols || row >= term.rows) return;
+    setTimeout(() => { if (!term.hasSelection()) clickToCaret(id, row, col); }, 60);
+  });
   connectTerm(id);
   return t;
+}
+
+// ---------- clic para mover el cursor en la caja de texto de Claude ----------
+// Claude no recibe clics (no pide eventos de mouse). Deja el cursor de la terminal en el caret de su
+// caja de texto, que está entre dos líneas horizontales (────). Se ubica ese
+// cursor y se mandan las flechas necesarias hasta donde hiciste clic.
+const TEXT_START = 2; // las líneas de la caja arrancan después de "❯ " o de dos espacios
+function rowText(term, row) {
+  const line = term.buffer.active.getLine(term.buffer.active.viewportY + row);
+  return line ? line.translateToString(true) : '';
+}
+const isBorder = (term, row) => { const s = rowText(term, row).trim(); return s.startsWith('─') && (s.match(/─/g) || []).length >= 10; };
+function findCaret(term) {
+  const buf = term.buffer.active;
+  // Claude deja el cursor real de la terminal donde está el caret de su caja de texto.
+  const cy = buf.baseY + buf.cursorY - buf.viewportY;
+  if (cy >= 0 && cy < term.rows && buf.cursorX >= TEXT_START && inputBox(term, cy)) return { row: cy, col: buf.cursorX };
+  const cell = buf.getNullCell();
+  for (let row = term.rows - 1; row >= 0; row--) {
+    const line = buf.getLine(buf.viewportY + row);
+    if (!line) continue;
+    for (let x = TEXT_START; x < term.cols; x++) {
+      if (line.getCell(x, cell) && cell.isInverse() && inputBox(term, row)) return { row, col: x };
+    }
+  }
+  return null;
+}
+function inputBox(term, row) {
+  let top = row - 1; while (top >= 0 && !isBorder(term, top)) top--;
+  let bottom = row + 1; while (bottom < term.rows && !isBorder(term, bottom)) bottom++;
+  if (top < 0 || bottom >= term.rows || bottom - top > 40) return null;
+  return { top, bottom };
+}
+// Cuántos caracteres hay en la fila antes de la columna x (los anchos dobles cuentan uno).
+function charIndex(term, row, x, caretCol) {
+  const buf = term.buffer.active;
+  const line = buf.getLine(buf.viewportY + row);
+  if (!line) return 0;
+  const cell = buf.getNullCell();
+  let last = TEXT_START - 1; // última columna con texto
+  for (let c = TEXT_START; c < term.cols; c++) if (line.getCell(c, cell) && cell.getChars().trim()) last = c;
+  if (caretCol != null) last = Math.max(last, caretCol);
+  let n = 0;
+  for (let c = TEXT_START; c < Math.min(x, last + 1); c++) if (line.getCell(c, cell) && cell.getWidth() > 0) n++;
+  return n;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function clickToCaret(id, row, col) {
+  const t = terms.get(id);
+  const a = S.agents.find((x) => x.id === id);
+  if (!t || !a || !a.live) return;
+  const term = t.term;
+  let caret = findCaret(term);
+  if (!caret) return;
+  const box = inputBox(term, caret.row);
+  if (!box || row <= box.top || row >= box.bottom) return; // el clic no fue en la caja de texto
+  if (row !== caret.row) {
+    // Primero la fila (sin salir de la caja: arriba de la primera línea, Claude cambia al historial).
+    sendInput(id, (row < caret.row ? '\x1b[A' : '\x1b[B').repeat(Math.abs(row - caret.row)));
+    await sleep(150);
+    caret = findCaret(term);
+    if (!caret || caret.row !== row) return;
+  }
+  const delta = charIndex(term, row, col) - charIndex(term, row, caret.col, caret.col);
+  if (delta) sendInput(id, (delta > 0 ? '\x1b[C' : '\x1b[D').repeat(Math.abs(delta)));
 }
 
 function connectTerm(id) {
@@ -416,8 +495,11 @@ $('#av-stop').onclick = guard(async () => {
 $('#av-open').onclick = guard(() => api('POST', `/api/agents/${selectedId}/open`));
 $('#av-remove').onclick = guard(async () => {
   const a = current();
-  if (!confirm(`¿Quitar "${a.name}" del panel? No borra la rama ni la carpeta.`)) return;
-  await api('DELETE', `/api/agents/${a.id}`);
+  const msg = a.live
+    ? `¿Quitar "${a.repoName}" del panel? Se detiene su sesión. No borra la rama ni la carpeta.`
+    : `¿Quitar "${a.repoName}" del panel? No borra la rama ni la carpeta.`;
+  if (!confirm(msg)) return;
+  await api('DELETE', `/api/agents/${a.id}?stop=1`);
   disposeTerminal(a.id);
   select(null);
 });
@@ -457,8 +539,9 @@ function featureMenu(e, f) {
     el('div', { class: 'danger', onclick: guard(async () => {
       closeMenu();
       const n = S.agents.filter((a) => a.featureId === f.id).length;
-      if (!confirm(`¿Quitar el trabajo "${f.name}"${n ? ` y sus ${n} agentes` : ''} del panel? No toca repos, ramas ni carpetas de trabajo.`)) return;
-      await api('DELETE', `/api/features/${f.id}`);
+      const open = S.agents.filter((a) => a.featureId === f.id && a.live).length;
+      if (!confirm(`¿Quitar el trabajo "${f.name}"${n ? ` y sus ${n} agentes` : ''} del panel?${open ? ` Se detienen las ${open} sesiones abiertas.` : ''} No toca repos, ramas ni carpetas.`)) return;
+      await api('DELETE', `/api/features/${f.id}?stop=1`);
       S.agents.filter((a) => a.featureId === f.id).forEach((a) => disposeTerminal(a.id));
     }) }, 'Solo quitar del panel'),
   );
@@ -476,28 +559,37 @@ async function openCloseFeatureModal(f) {
     else if (!fo.exists) what = 'la carpeta ya no existe';
     else if (fo.pending) {
       cls = 'pill waiting';
-      what = 'se conserva: ' + [fo.dirty ? `${fo.dirty} archivo${fo.dirty > 1 ? 's' : ''} sin commitear` : '', fo.unpushed ? `${fo.unpushed} commit${fo.unpushed > 1 ? 's' : ''} sin subir` : ''].filter(Boolean).join(' y ');
-    } else what = 'se borra la carpeta (todo está subido)';
-    return el('div', { class: 'root-item', style: 'font-family:inherit;font-size:13px' },
-      el('span', {}, el('b', {}, fo.repoName), ` · ${fo.branch || '?'}`), el('span', { class: cls }, what));
+      const gen = fo.generated.length;
+      what = 'se conserva: ' + [
+        fo.dirty ? `${fo.dirty} archivo${fo.dirty > 1 ? 's' : ''} sin commitear` : '',
+        fo.unpushed ? `${fo.unpushed} commit${fo.unpushed > 1 ? 's' : ''} sin subir` : '',
+        gen ? `${gen} archivo${gen > 1 ? 's' : ''} generado${gen > 1 ? 's' : ''} que git ignora` : '',
+      ].filter(Boolean).join(', ');
+    } else if (fo.own) what = `se borra la carpeta: sus ${fo.own} commit${fo.own > 1 ? 's' : ''} ya están subidos o en otra rama`;
+    else what = 'se borra la carpeta: el agente no dejó cambios';
+    return el('div', { class: 'root-item', style: 'font-family:inherit;font-size:13px;flex-direction:column;align-items:flex-start;gap:4px' },
+      el('div', { style: 'display:flex;justify-content:space-between;gap:10px;width:100%' },
+        el('span', {}, el('b', {}, fo.repoName), ` · ${fo.branch || 'sin rama'}`), el('span', { class: cls }, what)),
+      fo.generated && fo.generated.length ? el('div', { class: 'muted', style: 'font-size:12px' }, fo.generated.slice(0, 5).join(', ') + (fo.generated.length > 5 ? '…' : '')) : null);
   };
   const pending = check.folders.filter((x) => x.pending).length;
-  const btn = el('button', { class: 'primary', disabled: check.live > 0, onclick: guard(async () => {
-    btn.disabled = true; btn.textContent = 'Cerrando…';
+  const label = check.live ? 'Detener y cerrar' : 'Cerrar trabajo';
+  const btn = el('button', { class: 'primary', onclick: guard(async () => {
+    btn.disabled = true; btn.textContent = check.live ? 'Deteniendo y cerrando…' : 'Cerrando…';
     try {
-      const res = await api('POST', `/api/features/${f.id}/close`);
+      const res = await api('POST', `/api/features/${f.id}/close`, { stop: true });
       res.removedAgents.forEach((id) => disposeTerminal(id));
       back.remove();
       if (selectedId && res.removedAgents.includes(selectedId)) showOverview(null);
       toast(res.closed ? `Trabajo "${f.name}" cerrado` : `Quedaron ${res.kept.length} carpeta(s) con cambios pendientes; el trabajo sigue abierto`, !res.closed);
-    } finally { btn.disabled = false; btn.textContent = 'Cerrar trabajo'; }
-  }) }, 'Cerrar trabajo');
+    } finally { btn.disabled = false; btn.textContent = label; }
+  }) }, label);
   const back = modal([
     el('h2', {}, `Cerrar "${f.name}"`),
-    el('p', { class: 'sub' }, 'Borra las carpetas de trabajo que creó el panel, solo si no tienen nada pendiente. Las ramas subidas y las conversaciones no se tocan.'),
-    check.live ? el('div', { class: 'notice warn', style: 'margin-bottom:12px' }, `Hay ${check.live} agente(s) abiertos en este trabajo. Detenelos antes de cerrarlo.`) : null,
+    el('p', { class: 'sub' }, 'Borra las carpetas que creó el panel solo si no tienen nada que se pierda: ni cambios sin commitear, ni commits sin subir, ni archivos generados que git ignora. Las ramas subidas y las conversaciones no se tocan.'),
+    check.live ? el('div', { class: 'notice warn', style: 'margin-bottom:12px' }, `${check.live} agente${check.live > 1 ? 's tienen' : ' tiene'} la terminal abierta: se detiene${check.live > 1 ? 'n' : ''} al cerrar.`) : null,
     el('div', { class: 'roots' }, check.folders.length ? check.folders.map(row) : el('div', { class: 'muted' }, 'Este trabajo no tiene carpetas propias.')),
-    pending ? el('div', { class: 'notice' }, `${pending} carpeta(s) tienen trabajo sin commitear o sin subir: no se borran, y el trabajo queda abierto con esos agentes hasta que lo resuelvas.`) : null,
+    pending ? el('div', { class: 'notice' }, `${pending} carpeta(s) tienen algo que se perdería: no se borran, y el trabajo queda abierto con esos agentes hasta que lo resuelvas.`) : null,
     el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
   ]);
 }

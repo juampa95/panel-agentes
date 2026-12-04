@@ -240,6 +240,19 @@ function spawnAgent(a, { resume = false, prompt } = {}) {
   });
 }
 
+// Detiene la terminal de un agente y espera a que el proceso termine (como mucho unos segundos).
+function stopAndWait(a) {
+  const r = runtimes.get(a.id);
+  if (!r || !r.term) return Promise.resolve();
+  return new Promise((resolve) => {
+    const term = r.term;
+    const t = setTimeout(resolve, 6000);
+    term.onExit(() => { clearTimeout(t); setTimeout(resolve, 300); });
+    r.stopping = true;
+    try { term.kill(); } catch { clearTimeout(t); resolve(); }
+  });
+}
+
 function onHook(agentId, event, p = {}) {
   const a = findAgent(agentId);
   if (!a) return;
@@ -389,17 +402,20 @@ async function api(req, res, url) {
       // Solo se limpian las carpetas que creó el panel; la carpeta principal y tus worktrees propios no.
       const panelWt = !!(a.worktree && a.mainPath && repos.norm(a.cwd) !== repos.norm(a.mainPath) && /[\\/]\.worktrees[\\/]/.test(a.cwd));
       const key = repos.norm(a.cwd);
-      if (!folders.has(key)) folders.set(key, { cwd: a.cwd, repoName: a.repoName, branch: a.branch, mainPath: a.mainPath, panelWt, agents: [] });
+      if (!folders.has(key)) folders.set(key, { cwd: a.cwd, repoName: a.repoName, branch: a.branch, mainPath: a.mainPath, baseSha: a.baseSha, panelWt, agents: [] });
       folders.get(key).agents.push(a.id);
     }
     const report = [];
     for (const fo of folders.values()) {
-      const c = fo.panelWt ? await repos.worktreeCheck(fo.cwd) : { exists: true, dirty: 0, unpushed: 0 };
-      report.push({ ...fo, ...c, removable: fo.panelWt && c.exists && !c.dirty && !c.unpushed, pending: fo.panelWt && c.exists && !!(c.dirty || c.unpushed) });
+      const c = fo.panelWt ? await repos.worktreeCheck(fo.cwd, fo.mainPath, fo.baseSha) : { exists: true, dirty: 0, unpushed: 0, own: 0, generated: [] };
+      const pending = fo.panelWt && c.exists && !!(c.dirty || c.unpushed || c.generated.length);
+      report.push({ ...fo, ...c, removable: fo.panelWt && c.exists && !pending, pending });
     }
     if (m === 'GET') return send(res, 200, { live: live.length, folders: report });
     if (m === 'POST') {
-      if (live.length) throw new Error('Hay agentes abiertos en este trabajo. Detenelos primero.');
+      const b = await readBody(req);
+      if (live.length && !b.stop) throw new Error('Hay agentes con la terminal abierta en este trabajo.');
+      await Promise.all(live.map(stopAndWait));
       const drop = new Set();
       const kept = [];
       for (const fo of report) {
@@ -430,7 +446,9 @@ async function api(req, res, url) {
     }
     if (m === 'DELETE') {
       const agents = state.agents.filter((a) => a.featureId === f.id);
-      if (agents.some((a) => (runtimes.get(a.id) || {}).term)) throw new Error('Hay agentes abiertos en este trabajo. Cerralos primero.');
+      const open = agents.filter((a) => (runtimes.get(a.id) || {}).term);
+      if (open.length && url.searchParams.get('stop') !== '1') throw new Error('Hay agentes con la terminal abierta en este trabajo.');
+      await Promise.all(open.map(stopAndWait));
       state.agents = state.agents.filter((a) => a.featureId !== f.id);
       state.features = state.features.filter((x) => x.id !== f.id);
       agents.forEach((a) => runtimes.delete(a.id));
@@ -543,7 +561,8 @@ async function api(req, res, url) {
       return send(res, 200, a);
     }
     if (!action && m === 'DELETE') {
-      if (r && r.term) throw new Error('El agente está abierto. Detenelo primero.');
+      if (r && r.term && url.searchParams.get('stop') !== '1') throw new Error('El agente tiene la terminal abierta.');
+      await stopAndWait(a);
       state.agents = state.agents.filter((x) => x.id !== a.id);
       runtimes.delete(a.id);
       changed();
