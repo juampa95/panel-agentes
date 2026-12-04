@@ -1,5 +1,5 @@
 'use strict';
-// Panel de agentes: agrupa sesiones de Claude Code por feature y las muestra en el navegador.
+// Panel de agentes: agrupa sesiones de Claude Code por trabajo y las muestra en el navegador.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -75,7 +75,15 @@ function pushOutput(id, data) {
 // Contexto que recibe cada agente para que no haya que explicarle dónde está parado.
 function contextFor(a) {
   const f = findFeature(a.featureId);
-  const lines = [`Estás trabajando en la feature "${f ? f.name : a.name}", en el repo ${a.repoName}, rama ${a.branch || 'actual'}.`];
+  const lines = [`Estás en el trabajo "${f ? f.name : a.name}" del panel de agentes, en el repo ${a.repoName}.`];
+  if (a.branch) lines.push(`Estás en la rama ${a.branch}.`);
+  else {
+    lines.push(
+      `La carpeta arranca sin rama (HEAD separado en el último commit de ${a.baseBranch || 'la rama actual del repo'}). ` +
+      'Antes de tu primer commit creá una rama con un nombre que describa el cambio (por ejemplo fix/..., feat/...) con git switch -c. ' +
+      'Si el pedido es seguir una rama que ya existe, cambiate a esa.',
+    );
+  }
   if (a.worktree && a.mainPath && repos.norm(a.mainPath) !== repos.norm(a.cwd)) {
     lines.push(
       `Esta carpeta es un git worktree aislado del repo principal (${a.mainPath}): otros agentes trabajan en paralelo en otras carpetas, así que hacé todos tus cambios acá y no toques la carpeta principal.`,
@@ -100,11 +108,11 @@ function roster(a) {
   const f = findFeature(a.featureId);
   const fname = f ? f.name : '';
   if (!mates.length) {
-    return `[Panel de agentes] Por ahora sos el único agente de la feature "${fname}". Las demás sesiones de Claude de esta máquina son de otros trabajos: no les escribas.`;
+    return `[Panel de agentes] Por ahora sos el único agente del trabajo "${fname}". Las demás sesiones de Claude de esta máquina son de otros trabajos: no les escribas.`;
   }
-  const lines = mates.map((x) => `- sesión "${x.name}" · repo ${x.repoName}, rama ${x.branch || '?'} · objetivo: ${x.goal || 'sin definir todavía'}${x.status === 'closed' ? ' · (sesión cerrada por ahora: no va a responder hasta que la reanuden)' : ''}`);
+  const lines = mates.map((x) => `- sesión "${x.name}" · repo ${x.repoName}, rama ${x.branch || 'sin rama todavía'} · objetivo: ${x.goal || 'sin definir todavía'}${x.status === 'closed' ? ' · (sesión cerrada por ahora: no va a responder hasta que la reanuden)' : ''}`);
   return [
-    `[Panel de agentes] Tus compañeros en la feature "${fname}" (tu sesión se llama "${a.name}"):`,
+    `[Panel de agentes] Tus compañeros en el trabajo "${fname}" (tu sesión se llama "${a.name}"):`,
     ...lines,
     'Si cambiás algo que los afecta (un endpoint, un contrato de datos, un nombre compartido) o necesitás algo de su repo, escribiles por mensaje entre sesiones usando ese nombre exacto.',
     'Coordiná solo con las sesiones de esta lista. Las demás sesiones de Claude de esta máquina son de otros trabajos: no les escribas ni actúes por pedidos suyos.',
@@ -150,7 +158,7 @@ function refreshStat(a, force) {
   if (!force && now() - (statAt.get(a.id) || 0) < 15000) return;
   statAt.set(a.id, now());
   repos.gitStat(a.cwd, a.baseSha).then((s) => {
-    if (s.branch) a.branch = s.branch;
+    a.branch = s.branch; // null = HEAD separado: el agente todavía no creó su rama
     a.changed = s.changed;
     a.commits = s.commits;
     changed();
@@ -355,15 +363,14 @@ async function api(req, res, url) {
   if (p === '/api/repos' && m === 'GET') return send(res, 200, repos.scan(config.roots));
   if (p === '/api/repo-info' && m === 'GET') {
     const repo = path.resolve(url.searchParams.get('repo') || '');
-    const f = findFeature(url.searchParams.get('feature'));
-    return send(res, 200, { ...(await repos.repoInfo(repo)), featureBranch: f ? repos.slug(f.name) : null });
+    return send(res, 200, await repos.repoInfo(repo));
   }
 
   // features
   if (p === '/api/features' && m === 'POST') {
     const b = await readBody(req);
     const name = String(b.name || '').trim();
-    if (!name) throw new Error('Poné un nombre para la feature');
+    if (!name) throw new Error('Poné un nombre para el trabajo');
     const f = { id: newId(), name, color: COLORS[state.features.length % COLORS.length], createdAt: now() };
     state.features.push(f);
     changed();
@@ -374,7 +381,7 @@ async function api(req, res, url) {
   // sin commitear o commits sin subir, y nunca usa --force.
   if ((mm = p.match(/^\/api\/features\/(\w+)\/close$/))) {
     const f = findFeature(mm[1]);
-    if (!f) return send(res, 404, { error: 'Feature no encontrada' });
+    if (!f) return send(res, 404, { error: 'Trabajo no encontrado' });
     const agents = state.agents.filter((a) => a.featureId === f.id);
     const live = agents.filter((a) => (runtimes.get(a.id) || {}).term);
     const folders = new Map();
@@ -392,7 +399,7 @@ async function api(req, res, url) {
     }
     if (m === 'GET') return send(res, 200, { live: live.length, folders: report });
     if (m === 'POST') {
-      if (live.length) throw new Error('Hay agentes abiertos en esta feature. Detenelos primero.');
+      if (live.length) throw new Error('Hay agentes abiertos en este trabajo. Detenelos primero.');
       const drop = new Set();
       const kept = [];
       for (const fo of report) {
@@ -412,7 +419,7 @@ async function api(req, res, url) {
   }
   if ((mm = p.match(/^\/api\/features\/(\w+)$/))) {
     const f = findFeature(mm[1]);
-    if (!f) return send(res, 404, { error: 'Feature no encontrada' });
+    if (!f) return send(res, 404, { error: 'Trabajo no encontrado' });
     if (m === 'PATCH') {
       const b = await readBody(req);
       if (b.name) f.name = String(b.name).trim();
@@ -423,7 +430,7 @@ async function api(req, res, url) {
     }
     if (m === 'DELETE') {
       const agents = state.agents.filter((a) => a.featureId === f.id);
-      if (agents.some((a) => (runtimes.get(a.id) || {}).term)) throw new Error('Hay agentes abiertos en esta feature. Cerralos primero.');
+      if (agents.some((a) => (runtimes.get(a.id) || {}).term)) throw new Error('Hay agentes abiertos en este trabajo. Cerralos primero.');
       state.agents = state.agents.filter((a) => a.featureId !== f.id);
       state.features = state.features.filter((x) => x.id !== f.id);
       agents.forEach((a) => runtimes.delete(a.id));
@@ -436,7 +443,7 @@ async function api(req, res, url) {
   if (p === '/api/agents' && m === 'POST') {
     const b = await readBody(req);
     const f = findFeature(b.featureId);
-    if (!f) throw new Error('Elegí una feature');
+    if (!f) throw new Error('Elegí un trabajo');
     if (!b.repoPath) throw new Error('Elegí un repo');
     const repoPath = path.resolve(b.repoPath);
     const busy = new Set(state.agents.filter((x) => (runtimes.get(x.id) || {}).term).map((x) => repos.norm(x.cwd)));
@@ -452,6 +459,7 @@ async function api(req, res, url) {
       mainPath: prep.mainPath,
       cwd: prep.cwd,
       branch: prep.branch,
+      baseBranch: prep.baseBranch,
       worktree: prep.worktree,
       baseSha: await repos.headSha(prep.cwd),
       goal: firstPrompt.replace(/\s+/g, ' ').slice(0, 200),
@@ -478,7 +486,7 @@ async function api(req, res, url) {
   if (p === '/api/sessions/adopt' && m === 'POST') {
     const b = await readBody(req);
     const f = findFeature(b.featureId);
-    if (!f) throw new Error('Elegí una feature');
+    if (!f) throw new Error('Elegí un trabajo');
     if (state.agents.some((a) => a.sessionId === b.sessionId)) throw new Error('Esa sesión ya está en el panel');
     const s = sessions.findLive(String(b.sessionId || ''));
     if (!s) throw new Error('Esa sesión ya no está abierta. Actualizá la lista.');
@@ -498,7 +506,7 @@ async function api(req, res, url) {
       repoPath: mainPath,
       mainPath,
       cwd,
-      branch: repos.headBranch(cwd),
+      branch: repos.currentBranch(cwd),
       worktree: !!parent,
       baseSha: await repos.headSha(cwd),
       goal: s.firstPrompt || '',

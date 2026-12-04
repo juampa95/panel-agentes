@@ -3,14 +3,14 @@
 Un panel local para no perderse cuando tenés muchos agentes de [Claude Code](https://code.claude.com)
 trabajando en paralelo, en uno o en varios repos.
 
-Agrupa los agentes por **feature**, te muestra en qué está cada uno y te deja hablar con todos desde una
+Agrupa los agentes por **trabajo**, te muestra en qué está cada uno y te deja hablar con todos desde una
 sola pestaña del navegador, con la terminal real de cada agente.
 
 ```
 ▼ checkout-v2          1 esperándote · 2 trabajando · 3 repos
-   api        checkout-v2     🟡 esperándote — Terminó, te toca
-   web        checkout-v2     🟢 trabajando — Edit · agregá el formulario de pago
-   infra      checkout-v2     🟢 trabajando
+   api        🟡 Esperándote
+   web        🟢 Trabajando…
+   infra      🟢 Trabajando…
 ▼ facturacion          inactiva
 ```
 
@@ -19,17 +19,17 @@ sola pestaña del navegador, con la terminal real de cada agente.
 Si trabajás con varias sesiones de Claude Code a la vez, el problema deja de ser el código y pasa a ser
 acordarse de qué hace cada terminal. Este panel resuelve eso:
 
-- **Una feature agrupa agentes de distintos repos.** La rama se llama igual que la feature en todos, así
-  que deja de pasar que cada repo le ponga un nombre distinto a lo mismo.
+- **Un trabajo agrupa agentes de distintos repos.** Es un nombre para ordenarte (un fix, un proceso, algo
+  nuevo), no una rama: cada agente crea la rama que corresponda cuando sabe qué va a hacer.
 - **Resumen de un vistazo.** Una tarjeta por agente con su objetivo, lo último que le pediste, lo último
   que respondió y cuánto cambió (archivos sin commitear y commits).
 - **Estados en vivo.** 🟢 *trabajando*, 🟡 *esperándote* (terminó o te pide permiso), ⚪ *cerrada*. Las
-  features con alguien esperándote suben arriba y, si querés, te avisa con una notificación del navegador.
+  trabajos con alguien esperándote suben arriba y, si querés, te avisa con una notificación del navegador.
 - **La terminal de cada agente, en el navegador.** Es Claude Code completo: escribís, aprobás permisos,
   usás `/comandos`.
-- **Lanzar agentes sin configurar nada.** Elegís feature y repo. El panel le arma a cada agente una
+- **Lanzar agentes sin configurar nada.** Elegís trabajo y repo. El panel le arma a cada agente una
   carpeta aislada (un git worktree) para que no se pisen entre ellos.
-- **Los agentes de una feature se conocen.** Cada uno sabe quiénes son sus compañeros, en qué repo están
+- **Los agentes de un trabajo se conocen.** Cada uno sabe quiénes son sus compañeros, en qué repo están
   y cuál es su objetivo, y coordina solo con ellos.
 - **Reanudar.** Cerrás todo, volvés al otro día y cada agente sigue con su conversación.
 
@@ -79,12 +79,12 @@ El panel te pregunta **dónde tenés tus repos**. Navegás tus carpetas desde la
 
 ### El día a día
 
-1. **+ Feature** y le ponés un nombre, por ejemplo `checkout-v2`.
-2. **+ agente** en esa feature: elegís el repo y, si querés, escribís qué tiene que hacer. Eso queda como
+1. **+ Trabajo** y le ponés un nombre, por ejemplo `control de horas: formato de fecha`.
+2. **+ agente** en ese trabajo: elegís el repo y, si querés, escribís qué tiene que hacer. Eso queda como
    objetivo del agente.
-3. Repetís el paso 2 por cada repo que toque la feature.
+3. Repetís el paso 2 por cada repo que toque el trabajo.
 4. En el **Resumen** ves todas las tarjetas. Tocás una para abrir su terminal; **← Resumen** te devuelve.
-5. Al terminar, menú **⋯ → Cerrar feature** limpia las carpetas de trabajo.
+5. Al terminar, menú **⋯ → Cerrar trabajo** limpia las carpetas de los agentes.
 
 **⇲ Traer sesión** suma al panel una sesión de Claude que abriste en otra terminal. Lista las sesiones
 abiertas en la máquina, con su carpeta, su estado y su primer pedido. La que elegís se cierra allá
@@ -96,28 +96,30 @@ En la terminal: `Ctrl+C` con texto seleccionado copia, `Ctrl+V` pega y `Shift+En
 
 ### Qué resuelve el panel cuando lanzás un agente
 
-- Crea una **carpeta aparte** (git worktree) en `<carpeta de repos>/.worktrees/<repo>/<feature>`.
-- Crea la **rama** con el nombre de la feature, partiendo de la rama en la que estás parado, con tus
-  commits locales.
+- Crea una **carpeta aparte** (git worktree) en `<carpeta de repos>/.worktrees/<repo>/<trabajo>`.
+- **No crea ninguna rama.** La carpeta arranca en el último commit de la rama en la que estás parado, con
+  tus commits locales, sin rama (HEAD separado). Al agente se le indica que cree la rama que corresponda
+  (`fix/...`, `feat/...`) antes de su primer commit, o que se cambie a una existente si el pedido es seguirla.
 - **Copia los archivos que git ignora** (`.env`, credenciales, configuración local). No copia dependencias
   ni cachés (`node_modules`, `.venv`, `dist`…).
-- Si la feature **ya tiene carpeta** en ese repo y no hay un agente abierto ahí, continúa en la misma. Si
-  hay uno abierto, crea otra (`checkout-v2-2`).
+- Si el trabajo **ya tiene carpeta** en ese repo y no hay un agente abierto ahí, continúa en la misma, en la
+  rama que le haya puesto el agente. Si hay uno abierto, crea otra carpeta (`<trabajo>-2`).
 - Si el repo tiene **cambios sin commitear**, te avisa: la carpeta nueva arranca del último commit y no los
   vería. Con un clic podés elegir trabajar en la carpeta principal.
 - Si elegís una carpeta que **ya es un worktree**, el agente trabaja ahí mismo.
 
-### Cerrar una feature
+### Cerrar un trabajo
 
-**Cerrar feature** te muestra, carpeta por carpeta, qué va a pasar antes de hacerlo:
+**Cerrar trabajo** te muestra, carpeta por carpeta, qué va a pasar antes de hacerlo:
 
 - Borra la carpeta de trabajo **solo si no tiene nada pendiente**: ni archivos sin commitear ni commits
   propios sin subir.
-- Si tiene algo pendiente, la conserva y la feature sigue abierta con esos agentes.
+- Si tiene algo pendiente, la conserva y el trabajo sigue abierto con esos agentes. Los commits hechos sin
+  rama también cuentan como pendientes.
 - No toca la carpeta principal del repo ni worktrees que no haya creado el panel.
-- La rama se borra únicamente si no aporta ningún commit.
+- La rama del agente se borra únicamente si ya está mergeada (`git branch -d`).
 
-**Solo quitar del panel** saca la feature de la lista sin tocar nada en disco.
+**Solo quitar del panel** saca el trabajo de la lista sin tocar nada en disco.
 
 > Los archivos **ignorados por git** que un agente haya generado dentro de su carpeta (salidas de datos,
 > un `.venv` propio) se borran junto con la carpeta. Lo que protege a una carpeta son los cambios que git ve.
@@ -127,12 +129,12 @@ En la terminal: `Ctrl+C` con texto seleccionado copia, `Ctrl+V` pega y `Shift+En
 - `server.js`: servidor HTTP y WebSocket. Lanza cada agente con [`node-pty`](https://github.com/microsoft/node-pty)
   y transmite su terminal al navegador con [xterm.js](https://xtermjs.org).
 - `hook.js`: un hook de Claude Code que le avisa al panel el estado de cada sesión y le entrega al agente
-  la lista de sus compañeros de feature. **No modifica tu configuración de Claude Code**: se le pasa a
+  la lista de sus compañeros de trabajo. **No modifica tu configuración de Claude Code**: se le pasa a
   cada agente con `--settings` y solo actúa en las sesiones que lanzó el panel.
 - `lib/repos.js`: repos, ramas, worktrees y limpieza. `lib/store.js`: configuración y estado.
 - `public/`: la página (HTML, CSS y JavaScript sin framework).
 
-Los datos del panel (features, agentes, carpetas elegidas, token y `panel.log`) viven en `~/.panel-agentes/`,
+Los datos del panel (trabajos, agentes, carpetas elegidas, token y `panel.log`) viven en `~/.panel-agentes/`,
 fuera del repo.
 
 La comunicación entre agentes usa la mensajería entre sesiones locales que trae Claude Code. El panel solo

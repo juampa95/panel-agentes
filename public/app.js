@@ -109,13 +109,13 @@ function renderOverview() {
   if (!S.features.length) {
     nodes.push(
       el('h1', {}, '¿En qué están tus agentes?'),
-      el('p', { class: 'lead' }, 'Cada feature agrupa los agentes que trabajan en lo mismo, aunque estén en repos distintos. Creá la primera con “+ Feature”, elegí un repo y listo: el panel le arma a cada agente su carpeta y su rama.'),
+      el('p', { class: 'lead' }, 'Cada trabajo agrupa los agentes que están en lo mismo, aunque sea en repos distintos. Creá el primero con “+ Trabajo”, elegí un repo y listo: el panel le arma a cada agente su carpeta, y la rama la crea el agente.'),
     );
   } else {
     nodes.push(
       el('h1', {}, overviewFeature && feats[0] ? feats[0].name : 'Resumen'),
       el('p', { class: 'lead' }, overviewFeature
-        ? el('span', {}, 'Agentes de esta feature. ', el('a', { href: '#', style: 'color:#d6c2ff', onclick: (e) => { e.preventDefault(); showOverview(null); } }, 'Ver todas las features'))
+        ? el('span', {}, 'Agentes de este trabajo. ', el('a', { href: '#', style: 'color:#d6c2ff', onclick: (e) => { e.preventDefault(); showOverview(null); } }, 'Ver todos los trabajos'))
         : 'Qué le pediste a cada agente, en qué quedó y cuánto cambió. Tocá una tarjeta para abrir su terminal.'),
     );
   }
@@ -165,7 +165,7 @@ function renderSummary() {
   $('#summary').replaceChildren(
     el('span', { class: 'pill waiting' }, `${waiting} esperándote`),
     el('span', { class: 'pill working' }, `${working} trabajando`),
-    el('span', { class: 'pill closed' }, `${S.features.length} features`),
+    el('span', { class: 'pill closed' }, `${S.features.length} trabajo${S.features.length === 1 ? '' : 's'}`),
   );
 }
 
@@ -180,7 +180,7 @@ function renderFeatures() {
   const box = $('#features');
   const blocks = [];
   if (!S.features.length) {
-    blocks.push(el('div', { class: 'muted', style: 'padding:4px 16px' }, 'Todavía no hay features. Creá la primera con “+ Feature”.'));
+    blocks.push(el('div', { class: 'muted', style: 'padding:4px 16px' }, 'Todavía no hay trabajos. Creá el primero con “+ Trabajo”.'));
   }
   const features = [...S.features].sort((a, b) => featureRank(a) - featureRank(b) || b.createdAt - a.createdAt);
   for (const f of features) {
@@ -197,8 +197,8 @@ function renderFeatures() {
     const head = el('div', { class: 'f-head', onclick: () => toggle(f.id) },
       el('span', { class: 'f-chev' }, isOpen ? '▾' : '▸'),
       el('span', { class: 'f-color', style: `background:${f.color}` }),
-      el('span', { class: 'f-name', title: 'Ver el resumen de esta feature', onclick: (e) => { e.stopPropagation(); showOverview(f.id); } }, f.name),
-      el('button', { class: 'ghost small', title: 'Nuevo agente en esta feature', onclick: (e) => { e.stopPropagation(); openNewAgentModal(f.id); } }, '+ agente'),
+      el('span', { class: 'f-name', title: 'Ver el resumen de este trabajo', onclick: (e) => { e.stopPropagation(); showOverview(f.id); } }, f.name),
+      el('button', { class: 'ghost small', title: 'Nuevo agente en este trabajo', onclick: (e) => { e.stopPropagation(); openNewAgentModal(f.id); } }, '+ agente'),
       el('button', { class: 'ghost small', title: 'Opciones', onclick: (e) => { e.stopPropagation(); featureMenu(e, f); } }, '⋯'),
     );
     const sub = el('div', { class: 'f-sub', onclick: () => toggle(f.id) },
@@ -417,12 +417,12 @@ function featureMenu(e, f) {
   closeMenu();
   const m = el('div', { class: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
     el('div', { onclick: () => { closeMenu(); openNewAgentModal(f.id); } }, '+ Nuevo agente'),
-    el('div', { onclick: guard(async () => { closeMenu(); const n = prompt('Nombre de la feature', f.name); if (n && n.trim()) await api('PATCH', `/api/features/${f.id}`, { name: n }); }) }, 'Renombrar'),
-    el('div', { onclick: guard(async () => { closeMenu(); await openCloseFeatureModal(f); }) }, 'Cerrar feature (limpia carpetas)…'),
+    el('div', { onclick: guard(async () => { closeMenu(); const n = prompt('Nombre del trabajo', f.name); if (n && n.trim()) await api('PATCH', `/api/features/${f.id}`, { name: n }); }) }, 'Renombrar'),
+    el('div', { onclick: guard(async () => { closeMenu(); await openCloseFeatureModal(f); }) }, 'Cerrar trabajo (limpia carpetas)…'),
     el('div', { class: 'danger', onclick: guard(async () => {
       closeMenu();
       const n = S.agents.filter((a) => a.featureId === f.id).length;
-      if (!confirm(`¿Quitar la feature "${f.name}"${n ? ` y sus ${n} agentes` : ''} del panel? No toca repos, ramas ni carpetas de trabajo.`)) return;
+      if (!confirm(`¿Quitar el trabajo "${f.name}"${n ? ` y sus ${n} agentes` : ''} del panel? No toca repos, ramas ni carpetas de trabajo.`)) return;
       await api('DELETE', `/api/features/${f.id}`);
       S.agents.filter((a) => a.featureId === f.id).forEach((a) => disposeTerminal(a.id));
     }) }, 'Solo quitar del panel'),
@@ -454,15 +454,15 @@ async function openCloseFeatureModal(f) {
       res.removedAgents.forEach((id) => disposeTerminal(id));
       back.remove();
       if (selectedId && res.removedAgents.includes(selectedId)) showOverview(null);
-      toast(res.closed ? `Feature "${f.name}" cerrada` : `Quedaron ${res.kept.length} carpeta(s) con trabajo pendiente; la feature sigue abierta`, !res.closed);
-    } finally { btn.disabled = false; btn.textContent = 'Cerrar feature'; }
-  }) }, 'Cerrar feature');
+      toast(res.closed ? `Trabajo "${f.name}" cerrado` : `Quedaron ${res.kept.length} carpeta(s) con cambios pendientes; el trabajo sigue abierto`, !res.closed);
+    } finally { btn.disabled = false; btn.textContent = 'Cerrar trabajo'; }
+  }) }, 'Cerrar trabajo');
   const back = modal([
     el('h2', {}, `Cerrar "${f.name}"`),
     el('p', { class: 'sub' }, 'Borra las carpetas de trabajo que creó el panel, solo si no tienen nada pendiente. Las ramas subidas y las conversaciones no se tocan.'),
-    check.live ? el('div', { class: 'notice warn', style: 'margin-bottom:12px' }, `Hay ${check.live} agente(s) abiertos en esta feature. Detenelos antes de cerrarla.`) : null,
-    el('div', { class: 'roots' }, check.folders.length ? check.folders.map(row) : el('div', { class: 'muted' }, 'Esta feature no tiene carpetas de trabajo.')),
-    pending ? el('div', { class: 'notice' }, `${pending} carpeta(s) tienen trabajo sin commitear o sin subir: no se borran, y la feature queda abierta con esos agentes hasta que lo resuelvas.`) : null,
+    check.live ? el('div', { class: 'notice warn', style: 'margin-bottom:12px' }, `Hay ${check.live} agente(s) abiertos en este trabajo. Detenelos antes de cerrarlo.`) : null,
+    el('div', { class: 'roots' }, check.folders.length ? check.folders.map(row) : el('div', { class: 'muted' }, 'Este trabajo no tiene carpetas propias.')),
+    pending ? el('div', { class: 'notice' }, `${pending} carpeta(s) tienen trabajo sin commitear o sin subir: no se borran, y el trabajo queda abierto con esos agentes hasta que lo resuelvas.`) : null,
     el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
   ]);
 }
@@ -478,20 +478,20 @@ function modal(content, { closable = true } = {}) {
 }
 
 function openFeatureModal() {
-  const input = el('input', { type: 'text', placeholder: 'ej. checkout-v2, facturación por API…' });
+  const input = el('input', { type: 'text', placeholder: 'ej. control de horas: formato de fecha, facturación por API…' });
   const create = guard(async () => {
     const f = await api('POST', '/api/features', { name: input.value });
     // El estado nuevo llega por websocket un instante después: sin esto, el modal de agente
     // se arma sin la feature recién creada y el lanzamiento falla con "Elegí una feature".
     if (!S.features.some((x) => x.id === f.id)) S.features = [...S.features, f];
     back.remove();
-    toast(`Feature "${f.name}" creada`);
+    toast(`Trabajo "${f.name}" creado`);
     openNewAgentModal(f.id);
   });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
   const back = modal([
-    el('h2', {}, 'Nueva feature'),
-    el('p', { class: 'sub' }, 'Agrupa a todos los agentes que trabajan en lo mismo, aunque estén en repos distintos y con ramas de nombres distintos.'),
+    el('h2', {}, 'Nuevo trabajo'),
+    el('p', { class: 'sub' }, 'Agrupa a los agentes que están en lo mismo, aunque sea en repos distintos. Es solo un nombre para ordenarte: no crea ramas.'),
     el('div', { class: 'field' }, el('label', {}, 'Nombre'), input),
     el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), el('button', { class: 'primary', onclick: create }, 'Crear y lanzar agente')),
   ]);
@@ -504,8 +504,8 @@ async function openAdoptModal() {
   const NEW = '__new';
   const featureSel = el('select', {},
     ...S.features.map((f) => el('option', { value: f.id }, f.name)),
-    el('option', { value: NEW, selected: !S.features.length }, '＋ Nueva feature…'));
-  const newName = el('input', { type: 'text', placeholder: 'Nombre de la feature nueva' });
+    el('option', { value: NEW, selected: !S.features.length }, '＋ Nuevo trabajo…'));
+  const newName = el('input', { type: 'text', placeholder: 'Nombre del trabajo nuevo' });
   const newBox = el('div', { class: 'hidden', style: 'margin-top:6px' }, newName);
   const syncNew = () => newBox.classList.toggle('hidden', featureSel.value !== NEW);
   featureSel.addEventListener('change', syncNew);
@@ -554,7 +554,7 @@ async function openAdoptModal() {
     el('h2', {}, 'Traer sesión'),
     el('p', { class: 'sub' }, 'Sesiones de Claude abiertas en otras terminales. La elegida se cierra allá y sigue acá con toda su conversación, en la misma carpeta.'),
     el('div', { class: 'field' }, el('label', {}, 'Sesión ', el('a', { href: '#', style: 'color:#d6c2ff;font-weight:normal', onclick: (e) => { e.preventDefault(); load(); } }, '↻ actualizar')), box),
-    el('div', { class: 'field' }, el('label', {}, 'Feature'), featureSel, newBox),
+    el('div', { class: 'field' }, el('label', {}, 'Trabajo'), featureSel, newBox),
     el('label', { class: 'radio' }, closeTerm, 'Cerrar también la ventana de la terminal'),
     el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
   ]);
@@ -571,7 +571,7 @@ async function openNewAgentModal(featureId) {
   const usedHere = new Set(S.agents.filter((a) => a.featureId === featureId).map((a) => a.repoPath.toLowerCase()));
   // La feature viene dada (desde "+ Feature" o "+ agente" de una feature): no se vuelve a elegir.
   const feature = S.features.find((f) => f.id === featureId);
-  if (!feature) return toast('No encontré la feature. Recargá la página.', true);
+  if (!feature) return toast('No encontré el trabajo. Recargá la página.', true);
   const search = el('input', { type: 'text', placeholder: `Buscar entre ${repos.length} repos…` });
   const list = el('div', { class: 'repo-list' });
   const notice = el('div', { class: 'notice hidden' });
@@ -586,7 +586,7 @@ async function openNewAgentModal(featureId) {
     const items = visible().map((r) =>
       el('div', { class: 'repo-item' + (repo && repo.path === r.path ? ' sel' : ''), onclick: () => pickRepo(r) },
         el('span', {}, r.name),
-        el('small', {}, [usedHere.has(r.path.toLowerCase()) ? 'ya en esta feature' : '', r.worktreeOf ? `carpeta de ${r.worktreeOf}` : '', r.branch || ''].filter(Boolean).join(' · '))));
+        el('small', {}, [usedHere.has(r.path.toLowerCase()) ? 'ya en este trabajo' : '', r.worktreeOf ? `carpeta de ${r.worktreeOf}` : '', r.branch || ''].filter(Boolean).join(' · '))));
     list.replaceChildren(...(items.length ? items : [el('div', { class: 'repo-item muted' }, 'Ningún repo coincide. Revisá las carpetas en 📁 Carpetas.')]));
   }
 
@@ -595,7 +595,7 @@ async function openNewAgentModal(featureId) {
     drawList();
     useMain.checked = false;
     let info = { dirty: 0, branch: r.branch };
-    try { info = await api('GET', `/api/repo-info?repo=${encodeURIComponent(r.path)}&feature=${feature.id}`); } catch { /* se lanza igual */ }
+    try { info = await api('GET', `/api/repo-info?repo=${encodeURIComponent(r.path)}`); } catch { /* se lanza igual */ }
     if (repo !== r) return;
     notice.classList.remove('hidden');
     if (info.worktreeOf) {
@@ -608,7 +608,7 @@ async function openNewAgentModal(featureId) {
         el('label', { class: 'radio' }, useMain, 'Trabajar en la carpeta principal, con esos cambios'));
     } else {
       notice.className = 'notice';
-      notice.replaceChildren('Trabaja en una carpeta aparte, en la rama ', el('code', {}, info.featureBranch || '?'), ', partiendo de ', el('code', {}, info.branch || 'la rama actual'), '. Si esa rama ya existe, continúa ahí.');
+      notice.replaceChildren('Trabaja en una carpeta aparte, partiendo del último commit de ', el('code', {}, info.branch || 'la rama actual'), '. No crea ninguna rama: la crea el agente cuando sepa qué va a hacer. Si este trabajo ya tiene carpeta en el repo, continúa ahí.');
     }
     promptInput.focus();
   }

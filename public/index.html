@@ -16,14 +16,14 @@
       <button class="ghost" id="btn-roots" title="Carpetas donde están tus repos">📁 Carpetas</button>
       <button class="ghost" id="btn-off" title="Apagar el panel (los agentes abiertos quedan para reanudar)">⏻ Apagar</button>
       <button class="ghost" id="btn-adopt" title="Traer al panel una sesión de Claude abierta en otra terminal">⇲ Traer sesión</button>
-      <button class="primary" id="btn-feature">+ Feature</button>
+      <button class="primary" id="btn-feature">+ Trabajo</button>
     </div>
   </header>
 
   <div class="layout">
     <aside class="sidebar">
       <div class="filter">
-        <input id="filter" type="search" placeholder="Filtrar por feature, repo o rama…">
+        <input id="filter" type="search" placeholder="Filtrar por trabajo, repo o rama…">
       </div>
       <div id="features"></div>
     </aside>
@@ -42,7 +42,7 @@
             </div>
           </div>
           <div class="agent-actions">
-            <select id="av-feature" title="Mover a otra feature"></select>
+            <select id="av-feature" title="Mover a otro trabajo"></select>
             <button class="ghost" id="av-open" title="Abrir la carpeta">📂</button>
             <button class="ghost" id="av-rename">Editar objetivo</button>
             <button class="primary" id="av-resume">Reanudar</button>
