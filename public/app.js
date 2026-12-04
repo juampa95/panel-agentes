@@ -399,18 +399,54 @@ function featureMenu(e, f) {
   const m = el('div', { class: 'menu', style: `left:${e.clientX}px;top:${e.clientY}px` },
     el('div', { onclick: () => { closeMenu(); openNewAgentModal(f.id); } }, '+ Nuevo agente'),
     el('div', { onclick: guard(async () => { closeMenu(); const n = prompt('Nombre de la feature', f.name); if (n && n.trim()) await api('PATCH', `/api/features/${f.id}`, { name: n }); }) }, 'Renombrar'),
+    el('div', { onclick: guard(async () => { closeMenu(); await openCloseFeatureModal(f); }) }, 'Cerrar feature (limpia carpetas)…'),
     el('div', { class: 'danger', onclick: guard(async () => {
       closeMenu();
       const n = S.agents.filter((a) => a.featureId === f.id).length;
-      if (!confirm(`¿Borrar la feature "${f.name}"${n ? ` y sacar sus ${n} agentes del panel` : ''}? No toca repos ni ramas.`)) return;
+      if (!confirm(`¿Quitar la feature "${f.name}"${n ? ` y sus ${n} agentes` : ''} del panel? No toca repos, ramas ni carpetas de trabajo.`)) return;
       await api('DELETE', `/api/features/${f.id}`);
       S.agents.filter((a) => a.featureId === f.id).forEach((a) => disposeTerminal(a.id));
-    }) }, 'Borrar feature'),
+    }) }, 'Solo quitar del panel'),
   );
   document.body.append(m);
   setTimeout(() => document.addEventListener('click', closeMenu, { once: true }));
 }
 function closeMenu() { document.querySelectorAll('.menu').forEach((m) => m.remove()); }
+
+// Cerrar feature: muestra qué carpetas se limpian y cuáles quedan porque tienen algo pendiente.
+async function openCloseFeatureModal(f) {
+  const check = await api('GET', `/api/features/${f.id}/close`);
+  const row = (fo) => {
+    let what; let cls = 'pill closed';
+    if (!fo.panelWt) what = 'no se toca (carpeta principal o worktree tuyo)';
+    else if (!fo.exists) what = 'la carpeta ya no existe';
+    else if (fo.pending) {
+      cls = 'pill waiting';
+      what = 'se conserva: ' + [fo.dirty ? `${fo.dirty} archivo${fo.dirty > 1 ? 's' : ''} sin commitear` : '', fo.unpushed ? `${fo.unpushed} commit${fo.unpushed > 1 ? 's' : ''} sin subir` : ''].filter(Boolean).join(' y ');
+    } else what = 'se borra la carpeta (todo está subido)';
+    return el('div', { class: 'root-item', style: 'font-family:inherit;font-size:13px' },
+      el('span', {}, el('b', {}, fo.repoName), ` · ${fo.branch || '?'}`), el('span', { class: cls }, what));
+  };
+  const pending = check.folders.filter((x) => x.pending).length;
+  const btn = el('button', { class: 'primary', disabled: check.live > 0, onclick: guard(async () => {
+    btn.disabled = true; btn.textContent = 'Cerrando…';
+    try {
+      const res = await api('POST', `/api/features/${f.id}/close`);
+      res.removedAgents.forEach((id) => disposeTerminal(id));
+      back.remove();
+      if (selectedId && res.removedAgents.includes(selectedId)) showOverview(null);
+      toast(res.closed ? `Feature "${f.name}" cerrada` : `Quedaron ${res.kept.length} carpeta(s) con trabajo pendiente; la feature sigue abierta`, !res.closed);
+    } finally { btn.disabled = false; btn.textContent = 'Cerrar feature'; }
+  }) }, 'Cerrar feature');
+  const back = modal([
+    el('h2', {}, `Cerrar "${f.name}"`),
+    el('p', { class: 'sub' }, 'Borra las carpetas de trabajo que creó el panel, solo si no tienen nada pendiente. Las ramas subidas y las conversaciones no se tocan.'),
+    check.live ? el('div', { class: 'notice warn', style: 'margin-bottom:12px' }, `Hay ${check.live} agente(s) abiertos en esta feature. Detenelos antes de cerrarla.`) : null,
+    el('div', { class: 'roots' }, check.folders.length ? check.folders.map(row) : el('div', { class: 'muted' }, 'Esta feature no tiene carpetas de trabajo.')),
+    pending ? el('div', { class: 'notice' }, `${pending} carpeta(s) tienen trabajo sin commitear o sin subir: no se borran, y la feature queda abierta con esos agentes hasta que lo resuelvas.`) : null,
+    el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
+  ]);
+}
 
 // ---------- modales ----------
 function modal(content, { closable = true } = {}) {

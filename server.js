@@ -93,13 +93,15 @@ function uniqueName(base) {
 
 // Compañeros de feature de un agente: con quién le corresponde coordinar, y con nadie más.
 function roster(a) {
-  const mates = state.agents.filter((x) => x.featureId === a.featureId && x.id !== a.id && x.status !== 'closed');
+  // Incluye a los compañeros cerrados: al reanudar una feature al día siguiente, cada agente
+  // ya sabe quiénes son los demás aunque todavía no hayan vuelto.
+  const mates = state.agents.filter((x) => x.featureId === a.featureId && x.id !== a.id);
   const f = findFeature(a.featureId);
   const fname = f ? f.name : '';
   if (!mates.length) {
-    return `[Panel de agentes] Por ahora sos el único agente activo de la feature "${fname}". Las demás sesiones de Claude de esta máquina son de otros trabajos: no les escribas.`;
+    return `[Panel de agentes] Por ahora sos el único agente de la feature "${fname}". Las demás sesiones de Claude de esta máquina son de otros trabajos: no les escribas.`;
   }
-  const lines = mates.map((x) => `- sesión "${x.name}" · repo ${x.repoName}, rama ${x.branch || '?'} · objetivo: ${x.goal || 'sin definir todavía'}`);
+  const lines = mates.map((x) => `- sesión "${x.name}" · repo ${x.repoName}, rama ${x.branch || '?'} · objetivo: ${x.goal || 'sin definir todavía'}${x.status === 'closed' ? ' · (sesión cerrada por ahora: no va a responder hasta que la reanuden)' : ''}`);
   return [
     `[Panel de agentes] Tus compañeros en la feature "${fname}" (tu sesión se llama "${a.name}"):`,
     ...lines,
@@ -361,6 +363,47 @@ async function api(req, res, url) {
     state.features.push(f);
     changed();
     return send(res, 200, f);
+  }
+  // Cerrar feature: limpia las carpetas de trabajo que ya no tienen nada pendiente.
+  // GET = qué pasaría (no toca nada). POST = lo hace. Nunca borra una carpeta con cambios
+  // sin commitear o commits sin subir, y nunca usa --force.
+  if ((mm = p.match(/^\/api\/features\/(\w+)\/close$/))) {
+    const f = findFeature(mm[1]);
+    if (!f) return send(res, 404, { error: 'Feature no encontrada' });
+    const agents = state.agents.filter((a) => a.featureId === f.id);
+    const live = agents.filter((a) => (runtimes.get(a.id) || {}).term);
+    const folders = new Map();
+    for (const a of agents) {
+      // Solo se limpian las carpetas que creó el panel; la carpeta principal y tus worktrees propios no.
+      const panelWt = !!(a.worktree && a.mainPath && repos.norm(a.cwd) !== repos.norm(a.mainPath) && /[\\/]\.worktrees[\\/]/.test(a.cwd));
+      const key = repos.norm(a.cwd);
+      if (!folders.has(key)) folders.set(key, { cwd: a.cwd, repoName: a.repoName, branch: a.branch, mainPath: a.mainPath, panelWt, agents: [] });
+      folders.get(key).agents.push(a.id);
+    }
+    const report = [];
+    for (const fo of folders.values()) {
+      const c = fo.panelWt ? await repos.worktreeCheck(fo.cwd) : { exists: true, dirty: 0, unpushed: 0 };
+      report.push({ ...fo, ...c, removable: fo.panelWt && c.exists && !c.dirty && !c.unpushed, pending: fo.panelWt && c.exists && !!(c.dirty || c.unpushed) });
+    }
+    if (m === 'GET') return send(res, 200, { live: live.length, folders: report });
+    if (m === 'POST') {
+      if (live.length) throw new Error('Hay agentes abiertos en esta feature. Detenelos primero.');
+      const drop = new Set();
+      const kept = [];
+      for (const fo of report) {
+        if (fo.pending) { kept.push(fo); continue; }
+        if (fo.removable) {
+          try { await repos.removeWorktree(fo.mainPath, fo.cwd, fo.branch); } catch (e) { kept.push({ ...fo, error: e.message }); continue; }
+        }
+        fo.agents.forEach((id) => drop.add(id));
+      }
+      state.agents = state.agents.filter((a) => !drop.has(a.id));
+      drop.forEach((id) => runtimes.delete(id));
+      const closed = !kept.length;
+      if (closed) state.features = state.features.filter((x) => x.id !== f.id);
+      changed();
+      return send(res, 200, { closed, kept, removedAgents: [...drop] });
+    }
   }
   if ((mm = p.match(/^\/api\/features\/(\w+)$/))) {
     const f = findFeature(mm[1]);
