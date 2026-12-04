@@ -555,7 +555,9 @@ async function openNewAgentModal(featureId) {
 
   let repo = null;
   const usedHere = new Set(S.agents.filter((a) => a.featureId === featureId).map((a) => a.repoPath.toLowerCase()));
-  const featureSel = el('select', {}, ...S.features.map((f) => el('option', { value: f.id, selected: f.id === featureId }, f.name)));
+  // La feature viene dada (desde "+ Feature" o "+ agente" de una feature): no se vuelve a elegir.
+  const feature = S.features.find((f) => f.id === featureId);
+  if (!feature) return toast('No encontré la feature. Recargá la página.', true);
   const search = el('input', { type: 'text', placeholder: `Buscar entre ${repos.length} repos…` });
   const list = el('div', { class: 'repo-list' });
   const notice = el('div', { class: 'notice hidden' });
@@ -579,7 +581,7 @@ async function openNewAgentModal(featureId) {
     drawList();
     useMain.checked = false;
     let info = { dirty: 0, branch: r.branch };
-    try { info = await api('GET', `/api/repo-info?repo=${encodeURIComponent(r.path)}&feature=${featureSel.value}`); } catch { /* se lanza igual */ }
+    try { info = await api('GET', `/api/repo-info?repo=${encodeURIComponent(r.path)}&feature=${feature.id}`); } catch { /* se lanza igual */ }
     if (repo !== r) return;
     notice.classList.remove('hidden');
     if (info.worktreeOf) {
@@ -601,7 +603,7 @@ async function openNewAgentModal(featureId) {
     if (!repo) throw new Error('Elegí un repo');
     btn.disabled = true; btn.textContent = 'Preparando la carpeta…';
     try {
-      const a = await api('POST', '/api/agents', { featureId: featureSel.value, repoPath: repo.path, useMain: useMain.checked, prompt: promptInput.value });
+      const a = await api('POST', '/api/agents', { featureId: feature.id, repoPath: repo.path, useMain: useMain.checked, prompt: promptInput.value });
       back.remove();
       collapsed.delete(a.featureId);
       select(a.id);
@@ -613,13 +615,11 @@ async function openNewAgentModal(featureId) {
   search.addEventListener('input', drawList);
   search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const v = visible(); if (v.length) pickRepo(v[0]); } });
   promptInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) launch(); });
-  featureSel.addEventListener('change', () => { if (repo) pickRepo(repo); });
   drawList();
 
   const back = modal([
-    el('h2', {}, 'Nuevo agente'),
+    el('h2', {}, 'Nuevo agente en ', el('span', { style: `color:${feature.color}` }, feature.name)),
     el('p', { class: 'sub' }, 'Elegí el repo y listo. El panel le arma su carpeta y su rama; vos no configurás nada.'),
-    el('div', { class: 'field' }, el('label', {}, 'Feature'), featureSel),
     el('div', { class: 'field' }, el('label', {}, 'Repo'), search, el('div', { style: 'height:6px' }), list, el('div', { style: 'height:8px' }), notice),
     el('div', { class: 'field' }, el('label', {}, '¿Qué tiene que hacer?'), promptInput, el('div', { class: 'hint' }, 'Ctrl+Enter para lanzar.')),
     el('div', { class: 'modal-foot' }, el('button', { onclick: () => back.remove() }, 'Cancelar'), btn),
